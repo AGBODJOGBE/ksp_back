@@ -70,6 +70,35 @@ identity avant la gateway.
 un particulier). Après `POST /api/v1/identity/context`, le front remplace son jeton d'accès par
 celui de la réponse.
 
+## Fiche client du back-office
+
+Trois routes, gardées par la permission `identity.customer.read` (double authentification de la
+session) :
+
+- `POST /api/v1/admin/customers/search` : personnes (nom ou numéro complet) ou organisations (IFU ou
+  raison sociale). La recherche voyage dans le corps, jamais dans l'adresse (ADR-029) ;
+- `GET /api/v1/admin/customers/{userId}` : fiche d'une personne ;
+- `GET /api/v1/admin/customers/organizations/{organizationId}` : fiche d'une organisation.
+
+La gateway ne garde rien : elle lit l'identité chez identity (`CustomerAdminService`), puis un bloc
+par activité dans son service, en parallèle, avec l'utilisateur de la requête : `wallet`
+(portefeuille), `cleaning` (Nettoyage), `recovery` (Recouvrement), `billing` (factures de billing,
+paiements de payment). Chaque bloc porte `status` : `ok`, `unavailable` (service en panne ou plus
+lent que `CUSTOMER_FILE_BLOCK_TIMEOUT_MS`, 4 s par défaut : la fiche est rendue quand même) ou
+`forbidden` (droit du bloc absent du jeton, ou refus du service, qui revérifie toujours ses droits).
+Sans identity, pas de fiche (404, 503).
+
+| Bloc       | Droit                             | Rôles par défaut                    |
+| ---------- | --------------------------------- | ----------------------------------- |
+| `wallet`   | `identity.customer.read_wallet`   | `finance_officer`                   |
+| `cleaning` | `identity.customer.read_cleaning` | `finance_officer`, `cleaning_admin` |
+| `recovery` | `identity.customer.read_recovery` | `finance_officer`, `recovery_admin` |
+| `billing`  | `identity.customer.read_billing`  | `finance_officer`                   |
+
+`super_admin` porte toutes les permissions. La table des droits est
+`src/domain/customer/customer-file.ts` ; les permissions sont déclarées par identity. Téléphone et
+e-mail complets : `identity.customer.read_contact`, appliqué par identity.
+
 ## Routes du Nettoyage v2 (ADR-054)
 
 172 routes vers `cleaning` (`CLEANING_GRPC_URL`, `localhost:50053` par défaut), sous `/api/v1/cleaning` et

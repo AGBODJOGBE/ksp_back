@@ -134,6 +134,18 @@ import {
 } from './interfaces/grpc/organization.controllers';
 import { JwksHttpController } from './interfaces/http/jwks.controller';
 import { OAuthTokenHttpController } from './interfaces/http/oauth-token.controller';
+// Fiche client
+import {
+  GetCustomerOrganizationUseCase,
+  GetCustomerUseCase,
+  SearchCustomersUseCase,
+} from './application/customer/customer.use-cases';
+import { PrismaCustomerRepository } from './infrastructure/customer/prisma-customer.repository';
+import {
+  IDENTITY_CATALOG_RETRY_MS,
+  IdentityCatalogRegistrationService,
+} from './infrastructure/rbac/identity-catalog-registration.service';
+import { CustomerAdminGrpcController } from './interfaces/grpc/customer-admin.controller';
 
 const NOTIFICATION_CLIENT = Symbol('NOTIFICATION_CLIENT');
 const OTP_SENDER = Symbol('OTP_SENDER');
@@ -173,6 +185,8 @@ export class AppModule {
         AccountAdminGrpcController,
         JwksHttpController,
         OAuthTokenHttpController,
+        // Fiche client
+        CustomerAdminGrpcController,
       ],
       providers: [
         PrismaService,
@@ -800,6 +814,27 @@ export class AppModule {
           useFactory: (organizations: PrismaOrganizationRepository) =>
             new DecideOrganizationUseCase(organizations, new UuidV7Generator(), new SystemClock()),
         },
+        // Fiche client : recherche et identité d'un client, catalogue des permissions d'identity.
+        PrismaCustomerRepository,
+        {
+          provide: SearchCustomersUseCase,
+          inject: [PrismaCustomerRepository],
+          useFactory: (customers: PrismaCustomerRepository) => new SearchCustomersUseCase(customers),
+        },
+        {
+          provide: GetCustomerUseCase,
+          inject: [PrismaCustomerRepository],
+          useFactory: (customers: PrismaCustomerRepository) =>
+            new GetCustomerUseCase(customers, new UuidV7Generator(), new SystemClock()),
+        },
+        {
+          provide: GetCustomerOrganizationUseCase,
+          inject: [PrismaCustomerRepository],
+          useFactory: (customers: PrismaCustomerRepository) =>
+            new GetCustomerOrganizationUseCase(customers, new UuidV7Generator(), new SystemClock()),
+        },
+        { provide: IDENTITY_CATALOG_RETRY_MS, useValue: config.IDENTITY_CATALOG_RETRY_MS },
+        IdentityCatalogRegistrationService,
       ],
     };
   }

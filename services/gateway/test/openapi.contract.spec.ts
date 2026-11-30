@@ -44,6 +44,9 @@ import { type FileServer, startFileStub } from './support/file-stub';
 import { LINK_TOKEN, type PaymentServer, startPaymentStub } from './support/payment-stub';
 import { DEBTOR_TOKEN, type RecoveryServer, startRecoveryStub } from './support/recovery-stub';
 import { startWalletStub, type WalletServer } from './support/wallet-stub';
+// Fiche client
+import { CustomerHttpController } from '../src/interfaces/http/customer.controller';
+import { primeCleaningLists } from './support/customer-file';
 import {
   type IdentityServer,
   ORIGINS,
@@ -264,6 +267,8 @@ describe('contrat OpenAPI : manifeste de routage', () => {
       DocumentHttpController,
       RecoveryHttpController,
       RecoveryAdminHttpController,
+      // Fiche client
+      CustomerHttpController,
     ]) {
       expect(Reflect.getMetadata(PATH_METADATA, controller)).toBe('/');
       for (const handler of handlers(controller)) {
@@ -1072,6 +1077,8 @@ describe('contrat OpenAPI : réponses réelles de la gateway', () => {
     ['clés publiques', 'getJwks', 200, () => from(http().get('/.well-known/jwks.json'), 'none')],
     ...serviceScenarios(),
     ...cleaningScenarios(),
+    // Fiche client
+    ...customerFileScenarios(),
   ];
 
   /**
@@ -1140,6 +1147,8 @@ describe('contrat OpenAPI : réponses réelles de la gateway', () => {
       return body === undefined ? req : req.send(body as object);
     };
     const successes = exposed
+      // Fiche client : ses scénarios portent un jeton avec permissions (customerFileScenarios).
+      .filter(({ path }) => !path.startsWith('/api/v1/admin/customers/'))
       .filter(
         ({ path }) =>
           path.includes('/billing') ||
@@ -1951,6 +1960,151 @@ describe('contrat OpenAPI : réponses réelles de la gateway', () => {
       };
       return [`succès ${route.operationId}`, route.operationId, status, run] as (typeof scenarios)[number];
     });
+  }
+
+  /**
+   * Fiche client : recherche, fiche d'une personne et d'une organisation. Le jeton porte la permission
+   * de la route et, selon le scénario, le droit de chaque bloc ; les services simulés répondent leurs
+   * messages complets (cleaning : exemple complet de chaque liste).
+   */
+  function customerFileScenarios(): typeof scenarios {
+    const ID = '0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002';
+    const READ = 'identity.customer.read';
+    const BLOCKS = ['wallet', 'cleaning', 'recovery', 'billing'].map(
+      (block) => `identity.customer.read_${block}`,
+    );
+    const ALL = [READ, 'identity.customer.read_contact', ...BLOCKS];
+    // Utilisateur à part : ses compteurs de limites ne gênent pas les autres scénarios.
+    const subject = '0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0f1c';
+    const send = async (
+      operationId: 'searchCustomers' | 'getCustomerFile' | 'getCustomerOrganizationFile',
+      perms: string[],
+    ) => {
+      const { path, method, op } = operation(operationId);
+      const url = path.replace('{userId}', ID).replace('{organizationId}', ID);
+      const bearer = await keys.accessToken({
+        subject,
+        claims: { client_id: 'backoffice', mfa: true, perms },
+      });
+      const req = from(http()[method.toLowerCase() as 'get' | 'post'](url), 'backoffice').set(
+        'Authorization',
+        `Bearer ${bearer}`,
+      );
+      const content = op.requestBody?.content['application/json'];
+      const body = content?.example ?? Object.values(content?.examples ?? {})[0]?.value;
+      return body === undefined ? req : req.send(body as object);
+    };
+    const file = async (
+      operationId: 'getCustomerFile' | 'getCustomerOrganizationFile',
+      perms: string[],
+      statuses: Record<string, string>,
+      arrange: () => void = () => undefined,
+    ) => {
+      primeCleaningLists(cleaning.stub);
+      arrange();
+      const res = await send(operationId, perms);
+      expect(
+        Object.fromEntries(Object.keys(statuses).map((block) => [block, res.body[block]?.status])),
+      ).toEqual(statuses);
+      return res;
+    };
+    const everywhere = { wallet: 'ok', cleaning: 'ok', recovery: 'ok', billing: 'ok' };
+    return [
+      ['succès searchCustomers', 'searchCustomers', 200, () => send('searchCustomers', ALL)],
+      [
+        'succès getCustomerFile',
+        'getCustomerFile',
+        200,
+        () => file('getCustomerFile', ALL, { identity: 'ok', ...everywhere }),
+      ],
+      [
+        'succès getCustomerOrganizationFile',
+        'getCustomerOrganizationFile',
+        200,
+        () => file('getCustomerOrganizationFile', ALL, { organization: 'ok', ...everywhere }),
+      ],
+      [
+        'fiche client : administrateur du Nettoyage, autres blocs refusés',
+        'getCustomerFile',
+        200,
+        () =>
+          file('getCustomerFile', [READ, 'identity.customer.read_cleaning'], {
+            identity: 'ok',
+            wallet: 'forbidden',
+            cleaning: 'ok',
+            recovery: 'forbidden',
+            billing: 'forbidden',
+          }),
+      ],
+      [
+        'fiche client : service en panne, bloc indisponible',
+        'getCustomerFile',
+        200,
+        () =>
+          file('getCustomerFile', ALL, { ...everywhere, wallet: 'unavailable' }, () =>
+            wallet.stub.on('getHolderWallet', () =>
+              Promise.reject(AppError.unavailable('WALLET_UNAVAILABLE', 'Indisponible.')),
+            ),
+          ),
+      ],
+      [
+        'fiche client : partie du Nettoyage refusée par cleaning',
+        'getCustomerOrganizationFile',
+        200,
+        () =>
+          file('getCustomerOrganizationFile', ALL, everywhere, () =>
+            cleaning.stub.on('listClaims', () =>
+              Promise.reject(AppError.forbidden('AUTH_FORBIDDEN', 'Droits insuffisants.')),
+            ),
+          ),
+      ],
+      [
+        'fiche client : recherche trop courte',
+        'searchCustomers',
+        400,
+        async () => {
+          const { path } = operation('searchCustomers');
+          const bearer = await keys.accessToken({
+            subject,
+            claims: { client_id: 'backoffice', mfa: true, perms: ALL },
+          });
+          return from(http().post(path), 'backoffice')
+            .set('Authorization', `Bearer ${bearer}`)
+            .send({ query: 'D' });
+        },
+      ],
+      ['fiche client : sans la permission', 'getCustomerFile', 403, () => send('getCustomerFile', BLOCKS)],
+      [
+        'fiche client : client inconnu',
+        'getCustomerFile',
+        404,
+        () => {
+          fail('getCustomer', AppError.notFound('IDENTITY_USER_NOT_FOUND', 'Compte introuvable.'));
+          return send('getCustomerFile', ALL);
+        },
+      ],
+      [
+        'fiche client : organisation inconnue',
+        'getCustomerOrganizationFile',
+        404,
+        () => {
+          fail(
+            'getCustomerOrganization',
+            AppError.notFound('IDENTITY_ORGANIZATION_NOT_FOUND', 'Organisation introuvable.'),
+          );
+          return send('getCustomerOrganizationFile', ALL);
+        },
+      ],
+      [
+        'fiche client : identity en panne',
+        'getCustomerFile',
+        503,
+        () => {
+          fail('getCustomer', AppError.unavailable('IDENTITY_UNAVAILABLE', 'Indisponible.'));
+          return send('getCustomerFile', ALL);
+        },
+      ],
+    ];
   }
 
   it('chaque opération du contrat a au moins un scénario de succès', () => {

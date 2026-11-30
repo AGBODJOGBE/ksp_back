@@ -65,7 +65,7 @@ export const ORGANIZATION_STATUS: Record<OrganizationStatus, identityV1.Organiza
   suspended: identityV1.OrganizationStatus.ORGANIZATION_STATUS_SUSPENDED,
 };
 
-const ORG_ROLE: Record<OrgRole, identityV1.OrgRole> = {
+export const ORG_ROLE: Record<OrgRole, identityV1.OrgRole> = {
   org_admin: identityV1.OrgRole.ORG_ROLE_ADMIN,
   org_member: identityV1.OrgRole.ORG_ROLE_MEMBER,
   org_viewer: identityV1.OrgRole.ORG_ROLE_VIEWER,

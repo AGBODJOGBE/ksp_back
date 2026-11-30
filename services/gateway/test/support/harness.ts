@@ -205,8 +205,47 @@ type AccountMethod = keyof identityV1.AccountServiceController;
 type OrganizationMethod = keyof identityV1.OrganizationServiceController;
 type OrganizationAdminMethod = keyof identityV1.OrganizationAdminServiceController;
 type AccountAdminMethod = keyof identityV1.AccountAdminServiceController;
+// Fiche client
+type CustomerAdminMethod = keyof identityV1.CustomerAdminServiceController;
 export type StubMethod =
-  AuthMethod | AccountMethod | OrganizationMethod | OrganizationAdminMethod | AccountAdminMethod;
+  | AuthMethod
+  | AccountMethod
+  | OrganizationMethod
+  | OrganizationAdminMethod
+  | AccountAdminMethod
+  | CustomerAdminMethod;
+
+/** Client de la fiche client, tel qu’identity le rend avec les coordonnées complètes. */
+export const protoCustomer: identityV1.Customer = {
+  userId: ACCOUNT_ID,
+  status: identityV1.UserStatus.USER_STATUS_ACTIVE,
+  firstName: 'Awa',
+  lastName: 'Dossou',
+  phoneE164: '+2290197000045',
+  phoneMasked: '+229********45',
+  email: 'awa.dossou@exemple.bj',
+  emailMasked: 'a***@exemple.bj',
+  emailVerified: true,
+  createdAt: '2026-10-19T12:00:00.000Z',
+  suspendedAt: '',
+  suspensionReason: '',
+  deletionRequestedAt: '',
+  deletionScheduledFor: '',
+  organizations: [
+    {
+      organizationId: ORGANIZATION_ID,
+      legalName: 'SARL Bénin Propre',
+      status: identityV1.OrganizationStatus.ORGANIZATION_STATUS_ACTIVE,
+      role: identityV1.OrgRole.ORG_ROLE_ADMIN,
+      joinedAt: '2026-10-27T10:00:00.000Z',
+    },
+  ],
+};
+
+/** Comme identity : coordonnées complètes seulement avec identity.customer.read_contact. */
+function seesFullContact(): boolean {
+  return currentContext()?.user?.permissions?.includes('identity.customer.read_contact') ?? false;
+}
 
 export interface RecordedCall {
   method: StubMethod;
@@ -418,6 +457,62 @@ export class IdentityStub {
         deactivatedBy: ACCOUNT_ID,
       },
     }),
+    // Fiche client
+    searchCustomers: (request) =>
+      request['kind'] === identityV1.CustomerKind.CUSTOMER_KIND_ORGANIZATION
+        ? {
+            customers: [
+              {
+                kind: identityV1.CustomerKind.CUSTOMER_KIND_ORGANIZATION,
+                id: ORGANIZATION_ID,
+                name: protoOrganization.legalName,
+                phoneE164: '',
+                phoneMasked: '',
+                userStatus: identityV1.UserStatus.USER_STATUS_UNSPECIFIED,
+                organizationStatus: protoOrganization.status,
+                createdAt: protoOrganization.createdAt,
+                ifu: protoOrganization.ifu,
+              },
+            ],
+            nextCursor: '',
+          }
+        : {
+            customers: [
+              {
+                kind: identityV1.CustomerKind.CUSTOMER_KIND_PERSON,
+                id: ACCOUNT_ID,
+                name: 'Awa Dossou',
+                phoneE164: seesFullContact() ? protoCustomer.phoneE164 : '',
+                phoneMasked: protoCustomer.phoneMasked,
+                userStatus: protoCustomer.status,
+                organizationStatus: identityV1.OrganizationStatus.ORGANIZATION_STATUS_UNSPECIFIED,
+                createdAt: protoCustomer.createdAt,
+                ifu: '',
+              },
+            ],
+            nextCursor: ACCOUNT_ID,
+          },
+    getCustomer: (request) => ({
+      customer: {
+        ...protoCustomer,
+        userId: String(request['userId']),
+        ...(seesFullContact() ? {} : { phoneE164: '', email: '' }),
+      },
+    }),
+    getCustomerOrganization: (request) => ({
+      organization: { ...protoOrganization, id: String(request['organizationId']) },
+      members: [
+        {
+          userId: ACCOUNT_ID,
+          role: identityV1.OrgRole.ORG_ROLE_ADMIN,
+          firstName: 'Awa',
+          lastName: 'Dossou',
+          phoneE164: seesFullContact() ? protoCustomer.phoneE164 : '',
+          phoneMasked: protoCustomer.phoneMasked,
+          joinedAt: '2026-10-27T10:00:00.000Z',
+        },
+      ],
+    }),
   };
 
   /** Remplace la réponse d'une méthode (erreur métier, délai…) jusqu'à reset(). */
@@ -611,6 +706,22 @@ class StubAccountController implements identityV1.AccountServiceController {
   }
 }
 
+// Fiche client
+@Controller()
+@identityV1.CustomerAdminServiceControllerMethods()
+class StubCustomerAdminController implements identityV1.CustomerAdminServiceController {
+  constructor(@Inject(STUB) private readonly stub: IdentityStub) {}
+  searchCustomers(request: identityV1.SearchCustomersRequest) {
+    return this.stub.handle('searchCustomers', { ...request });
+  }
+  getCustomer(request: identityV1.GetCustomerRequest) {
+    return this.stub.handle('getCustomer', { ...request });
+  }
+  getCustomerOrganization(request: identityV1.GetCustomerOrganizationRequest) {
+    return this.stub.handle('getCustomerOrganization', { ...request });
+  }
+}
+
 /** Clés de test : jetons d'accès (publiés par la source JWKS) et jetons de service. */
 export class TestKeys {
   private constructor(
@@ -709,6 +820,8 @@ export async function startIdentityStub(keys: TestKeys): Promise<IdentityServer>
       StubOrganizationController,
       StubOrganizationAdminController,
       StubAccountAdminController,
+      // Fiche client
+      StubCustomerAdminController,
     ],
     providers: [{ provide: STUB, useValue: stub }],
   })

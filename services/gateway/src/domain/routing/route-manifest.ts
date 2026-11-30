@@ -9,6 +9,8 @@ import { ORGANIZATION_ROUTES } from './organization-routes';
 import { PAYMENT_ROUTES } from './payment-routes';
 import { RECOVERY_ROUTES } from './recovery-routes';
 import { WALLET_ROUTES } from './wallet-routes';
+// Fiche client
+import { CUSTOMER_ROUTES } from './customer-routes';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
@@ -213,6 +215,8 @@ export const ROUTE_MANIFEST = [
   ...FILE_ROUTES,
   ...DOCUMENT_ROUTES,
   ...RECOVERY_ROUTES,
+  // Fiche client
+  ...CUSTOMER_ROUTES,
 ] as const satisfies readonly RouteDefinition[];
 
 export type OperationId = (typeof ROUTE_MANIFEST)[number]['operationId'];

@@ -23,3 +23,5 @@ export const DOCUMENT_GRPC_CLIENT = Symbol('DOCUMENT_GRPC_CLIENT');
 export const DOCUMENT_API = Symbol('DOCUMENT_API');
 export const RECOVERY_GRPC_CLIENT = Symbol('RECOVERY_GRPC_CLIENT');
 export const RECOVERY_API = Symbol('RECOVERY_API');
+// Fiche client
+export const CUSTOMERS_API = Symbol('CUSTOMERS_API');

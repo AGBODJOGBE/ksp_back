@@ -149,6 +149,12 @@ export const configSchema = z
     ),
     RATE_LIMIT_RECOVERY_DEBTOR_UPLOAD_PER_MINUTE: perMinute(DEFAULT_RATE_LIMITS.recovery_debtor_upload.limit),
     RATE_LIMIT_RECOVERY_IMPORT_PER_MINUTE: perMinute(DEFAULT_RATE_LIMITS.recovery_import.limit),
+    // Fiche client
+    /**
+     * Délai accordé à chaque bloc d'activité de la fiche client, tous ses appels compris. Passé ce
+     * délai, le bloc est rendu « unavailable » et la fiche s'affiche quand même.
+     */
+    CUSTOMER_FILE_BLOCK_TIMEOUT_MS: z.coerce.number().int().positive().max(30_000).default(4000),
   })
   .superRefine((cfg, ctx) => {
     if (cfg.NODE_ENV !== 'production') return;
