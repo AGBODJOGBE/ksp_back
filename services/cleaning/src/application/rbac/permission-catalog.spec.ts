@@ -30,12 +30,16 @@ function routePermissions(): string[] {
   return [...new Set([...source.matchAll(/permission: '([a-z0-9_.]+)'/g)].map(([, code]) => code!))].sort();
 }
 
-/** Rôles par défaut de chaque permission dans le contrat (x-ksp-default-roles), sans super_admin. */
+/**
+ * Rôles par défaut de chaque permission du Nettoyage dans le contrat (x-ksp-default-roles), sans
+ * super_admin. Les permissions des autres services (identity.*, wallet.*) ont leur propre catalogue.
+ */
 function contractDefaultRoles(): Map<string, string[]> {
   const source = readFileSync(OPENAPI, 'utf8');
   const blocks = source.matchAll(/x-ksp-permission: (\S+)\r?\n\s+x-ksp-default-roles:((?:\r?\n\s+- \S+)+)/g);
   const result = new Map<string, string[]>();
   for (const [, permission, list] of blocks) {
+    if (!permission!.startsWith('cleaning.')) continue;
     const roles = [...list!.matchAll(/- (\S+)/g)]
       .map(([, code]) => code!)
       .filter((code) => code !== 'super_admin')
