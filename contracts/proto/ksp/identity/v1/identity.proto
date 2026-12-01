@@ -1623,3 +1623,151 @@ message RemoveOrganizationMemberRequest {
 }
 
 message RemoveOrganizationMemberResponse {}
+
+// ---------------------------------------------------------------------------
+// Fiche client — back-office, réservé à la gateway. Recherche d'un client (personne ou
+// organisation) et lecture de son identité pour la fiche client de la finance et des
+// administrateurs de métier. Les blocs d'activité de la fiche (portefeuille, Nettoyage,
+// Recouvrement, factures et paiements) sont lus par la gateway dans chaque service, au moment de
+// l'appel : identity ne rend que ce qu'il possède, et ne recopie rien.
+//
+// Droits, revérifiés ici (la gateway filtre déjà selon son manifeste) :
+//   - identity.customer.read : les trois lectures. Numéros de téléphone et e-mail masqués ;
+//   - identity.customer.read_contact : numéros et e-mail rendus en entier (finance, direction).
+// Les deux permissions sont déclarées par identity dans son propre catalogue (RBAC dynamique,
+// ADR-057) ; valables partout ou dans au moins une commune. Double authentification faite pendant
+// la session du back-office (12 heures au plus).
+//
+// Un client est un compte sans rôle actif du back-office : le compte d'un membre du personnel est
+// introuvable ici (il se lit par AccountAdminService). Un compte supprimé est introuvable.
+//
+// Chaque fiche lue avec les coordonnées complètes est tracée dans le journal d'audit d'identity :
+// action customer.file_read, auteur, identifiant du client, date ; aucune donnée personnelle.
+//
+// Erreurs (code AppError → statut gRPC) :
+//   AUTH_REQUIRED                    UNAUTHENTICATED
+//   AUTH_FORBIDDEN                   PERMISSION_DENIED   permission manquante (details.permission)
+//   AUTH_MFA_REQUIRED                PERMISSION_DENIED   double authentification absente
+//   IDENTITY_ACCOUNT_ADMIN_INVALID   INVALID_ARGUMENT    details.field = query (recherche trop
+//                                                        courte, trop longue ou genre inconnu)
+//   IDENTITY_USER_NOT_FOUND          NOT_FOUND           compte inconnu, supprimé ou du personnel
+//   IDENTITY_ORGANIZATION_NOT_FOUND  NOT_FOUND
+// ---------------------------------------------------------------------------
+service CustomerAdminService {
+  // Personnes : numéro E.164 complet (ce compte), sinon nom (2 lettres au moins, chaque mot dans le
+  // prénom ou le nom). Organisations : IFU (13 chiffres, espaces ignorés) ou raison sociale
+  // (2 caractères au moins). Les plus récents d'abord.
+  rpc SearchCustomers(SearchCustomersRequest) returns (SearchCustomersResponse);
+  // Identité d'une personne, avec les organisations dont elle est membre et son rôle dans chacune.
+  rpc GetCustomer(GetCustomerRequest) returns (GetCustomerResponse);
+  // Informations légales d'une organisation, son état, ses membres et leurs rôles.
+  rpc GetCustomerOrganization(GetCustomerOrganizationRequest) returns (GetCustomerOrganizationResponse);
+}
+
+enum CustomerKind {
+  CUSTOMER_KIND_UNSPECIFIED = 0;
+  CUSTOMER_KIND_PERSON = 1;
+  CUSTOMER_KIND_ORGANIZATION = 2;
+}
+
+// Une ligne de la recherche : une personne ou une organisation.
+message CustomerSummary {
+  CustomerKind kind = 1;
+  // Compte (personne) ou organisation.
+  string id = 2;
+  // Prénom et nom (vide tant que le profil n'est pas complété), ou raison sociale.
+  string name = 3;
+  // Personne seulement. Numéro complet avec identity.customer.read_contact ; vide sinon.
+  string phone_e164 = 4;
+  // Indicatif et deux derniers chiffres ; vide si le compte n'a pas de numéro.
+  string phone_masked = 5;
+  // Personne : état du compte.
+  UserStatus user_status = 6;
+  // Organisation : état de l'organisation.
+  OrganizationStatus organization_status = 7;
+  string created_at = 8;
+  // Organisation seulement.
+  string ifu = 9;
+}
+
+message SearchCustomersRequest {
+  // 2 à 100 caractères.
+  string query = 1;
+  // Non précisé : personnes.
+  CustomerKind kind = 2;
+  // 20 par défaut, 50 au plus.
+  int32 limit = 3;
+  // next_cursor de la page précédente ; vide pour la première page.
+  string cursor = 4;
+}
+
+message SearchCustomersResponse {
+  repeated CustomerSummary customers = 1;
+  // Vide : dernière page.
+  string next_cursor = 2;
+}
+
+// Une organisation dont la personne est membre.
+message CustomerMembership {
+  string organization_id = 1;
+  string legal_name = 2;
+  OrganizationStatus status = 3;
+  OrgRole role = 4;
+  string joined_at = 5;
+}
+
+// Identité d'une personne, pour la fiche client.
+message Customer {
+  string user_id = 1;
+  UserStatus status = 2;
+  // Vides tant que le profil n'est pas complété.
+  string first_name = 3;
+  string last_name = 4;
+  // Numéro complet avec identity.customer.read_contact ; vide sinon.
+  string phone_e164 = 5;
+  // Indicatif et deux derniers chiffres ; vide si le compte n'a pas de numéro.
+  string phone_masked = 6;
+  // Adresse complète avec identity.customer.read_contact ; vide sinon.
+  string email = 7;
+  // Première lettre et domaine ; vide si le compte n'a pas d'adresse.
+  string email_masked = 8;
+  bool email_verified = 9;
+  string created_at = 10;
+  // Suspension en cours ; vides sinon.
+  string suspended_at = 11;
+  string suspension_reason = 12;
+  // Suppression demandée (UC-ID-11) ; vides sinon.
+  string deletion_requested_at = 13;
+  string deletion_scheduled_for = 14;
+  // Les plus récentes d'abord, tous états confondus.
+  repeated CustomerMembership organizations = 15;
+}
+
+message GetCustomerRequest {
+  string user_id = 1;
+}
+
+message GetCustomerResponse {
+  Customer customer = 1;
+}
+
+// Un membre d'une organisation, pour la fiche client.
+message CustomerOrganizationMember {
+  string user_id = 1;
+  OrgRole role = 2;
+  string first_name = 3;
+  string last_name = 4;
+  // Numéro complet avec identity.customer.read_contact ; vide sinon.
+  string phone_e164 = 5;
+  string phone_masked = 6;
+  string joined_at = 7;
+}
+
+message GetCustomerOrganizationRequest {
+  string organization_id = 1;
+}
+
+message GetCustomerOrganizationResponse {
+  Organization organization = 1;
+  repeated CustomerOrganizationMember members = 2;
+}

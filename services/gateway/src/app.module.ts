@@ -91,6 +91,11 @@ import { PaymentHttpController } from './interfaces/http/payment.controller';
 import { WalletHttpController } from './interfaces/http/wallet.controller';
 import { RefreshCookies } from './interfaces/http/refresh-cookie';
 import { RouteGuard } from './interfaces/http/route.guard';
+// Fiche client
+import { CustomerFileUseCase } from './application/customer/customer-file.use-case';
+import { type CustomersApi } from './application/customer/customers.ports';
+import { CustomersGrpcAdapter } from './infrastructure/grpc/customers-grpc.adapter';
+import { CustomerHttpController } from './interfaces/http/customer.controller';
 import {
   ACCOUNT_ADMIN_API,
   BILLING_API,
@@ -115,6 +120,8 @@ import {
   WALLET_API,
   WALLET_GRPC_CLIENT,
   RATE_LIMITER,
+  // Fiche client
+  CUSTOMERS_API,
 } from './tokens';
 
 /** Racine de composition : relie chaque cas d'usage à ses adaptateurs. Aucune base, aucun serveur gRPC. */
@@ -159,6 +166,8 @@ export class AppModule {
         DocumentHttpController,
         RecoveryHttpController,
         RecoveryAdminHttpController,
+        // Fiche client
+        CustomerHttpController,
       ],
       providers: [
         ReadinessRegistry,
@@ -465,6 +474,46 @@ export class AppModule {
           provide: GetPublicKeysUseCase,
           inject: [SigningKeysCache],
           useFactory: (keys: SigningKeysCache) => new GetPublicKeysUseCase(keys),
+        },
+        // Fiche client : identité lue chez identity, blocs d'activité lus dans chaque service.
+        {
+          provide: CUSTOMERS_API,
+          inject: [IDENTITY_GRPC_CLIENT, SERVICE_TOKEN_PROVIDER],
+          useFactory: (grpc: ClientGrpc, serviceTokens: ServiceTokenProvider | null): CustomersApi =>
+            new CustomersGrpcAdapter(
+              grpc.getService<identityV1.CustomerAdminServiceClient>(identityV1.CUSTOMER_ADMIN_SERVICE_NAME),
+              // Appelant propre à la fiche client : sa panne ne bloque pas la connexion (UC-GW-07).
+              new GrpcCaller({
+                target: 'identity',
+                defaultDeadlineMs: config.GRPC_DEADLINE_MS,
+                ...(serviceTokens ? { serviceTokenProvider: serviceTokens } : {}),
+              }),
+            ),
+        },
+        {
+          provide: CustomerFileUseCase,
+          inject: [CUSTOMERS_API, WALLET_API, CLEANING_API, RECOVERY_API, BILLING_API, PAYMENT_API, CLOCK],
+          useFactory: (
+            customers: CustomersApi,
+            wallet: WalletApi,
+            cleaning: CleaningApi,
+            recovery: RecoveryApi,
+            billing: BillingApi,
+            payment: PaymentApi,
+            clock: Clock,
+          ) => {
+            const logger = new Logger('CustomerFile');
+            return new CustomerFileUseCase(
+              customers,
+              { wallet, cleaning, recovery, billing, payment },
+              clock,
+              {
+                blockTimeoutMs: config.CUSTOMER_FILE_BLOCK_TIMEOUT_MS,
+                // Nom du bloc et code seulement : jamais le client ni le contenu.
+                onBlockFailure: (block, code) => logger.warn(`Fiche client : bloc ${block} non lu (${code})`),
+              },
+            );
+          },
         },
       ],
     };

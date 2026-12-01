@@ -8,6 +8,8 @@ import { accountBodies, organizationBodies } from './organization-schemas';
 import { paymentBodies } from './payment-schemas';
 import { recoveryBodies } from './recovery-schemas';
 import { walletBodies } from './wallet-schemas';
+// Fiche client
+import { customerBodies } from './customer-schemas';
 
 /**
  * Corps des requêtes, repris des schémas du contrat OpenAPI (components/schemas) : tout champ
@@ -56,6 +58,8 @@ export const requestBodies = {
   ...fileBodies,
   ...documentBodies,
   ...recoveryBodies,
+  // Fiche client
+  ...customerBodies,
 };
 
 /** Champ refusé et raison, sans reprendre la valeur envoyée (elle peut être un code ou un jeton). */

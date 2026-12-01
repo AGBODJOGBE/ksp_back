@@ -117,6 +117,12 @@ export const configSchema = baseServiceConfigSchema
     ACCOUNT_DELETION_RECHECK_MINUTES: z.coerce.number().int().positive().default(60),
     /** Comptes traités au plus par passage. */
     ACCOUNT_DELETION_BATCH_SIZE: z.coerce.number().int().positive().max(500).default(50),
+    // Fiche client
+    /**
+     * Catalogue des permissions d'identity (R-RB-01), enregistré au démarrage : délai avant un nouvel
+     * essai après un échec ; 0 : enregistrement désactivé.
+     */
+    IDENTITY_CATALOG_RETRY_MS: z.coerce.number().int().nonnegative().default(30_000),
   })
   .superRefine((cfg, ctx) => {
     // Adresses gRPC des services appelés : jamais localhost en production (ADR-051).

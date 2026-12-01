@@ -72,6 +72,8 @@ tags:
     description: Recherche d'un compte KSP par numéro (ADR-029) ; administration des comptes et des rôles (ADR-043)
   - name: Rôles et permissions (back-office)
     description: Rôles dynamiques du super administrateur, permissions déclarées par les services (CDC Nettoyage v2, R-RB-01 à 06)
+  - name: Fiche client (back-office)
+    description: Recherche d'un client et fiche complète, identité puis un bloc par activité jusqu'au portefeuille, lue dans chaque service au moment de l'appel
   - name: Clés publiques
     description: Vérification des jetons d'accès (UC-ID-22)
   - name: Nettoyage
@@ -3078,6 +3080,492 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  # Fiche client (back-office) : recherche, fiche d'une personne, fiche d'une organisation.
+  /api/v1/admin/customers/search:
+    post:
+      tags: [Fiche client (back-office)]
+      operationId: searchCustomers
+      summary: Rechercher un client
+      description: |
+        Clients de KSP : personnes (`kind = person`, par défaut) ou organisations (`kind = organization`).
+        Personnes : numéro E.164 complet (ce compte), sinon nom (2 lettres au moins, chaque mot dans le prénom
+        ou le nom). Organisations : IFU (13 chiffres, espaces ignorés) ou raison sociale (2 caractères au
+        moins). Les plus récents d'abord. Un client est un compte sans rôle actif du back-office : le
+        personnel n'apparaît pas ici (voir `searchAccounts`) ; un compte supprimé n'apparaît jamais.
+
+        La recherche voyage dans le corps, jamais dans l'adresse (journalisée), comme `searchAccounts`.
+        Numéro complet (`phone`) seulement avec la permission `identity.customer.read_contact` ; masqué
+        (`phoneMasked`) pour les autres.
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED`, `IDENTITY_ACCOUNT_ADMIN_INVALID` (400, `details.field = query`).
+
+        Permission : `identity.customer.read` (seule condition d'accès, R-RB-02). Rôles par défaut qui la portent : `finance_officer`, `cleaning_admin`, `recovery_admin`, `super_admin` ; double authentification faite pendant la session (12 heures au plus).
+      x-ksp-grpc: ksp.identity.v1.CustomerAdminService/SearchCustomers
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: account_lookup
+      x-ksp-permission: identity.customer.read
+      x-ksp-default-roles:
+        - finance_officer
+        - cleaning_admin
+        - recovery_admin
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchCustomersRequest'
+            examples:
+              personne:
+                value:
+                  query: Dossou
+                  limit: 20
+              organisation:
+                value:
+                  query: '3201912345678'
+                  kind: organization
+      responses:
+        '200':
+          description: Clients trouvés
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerSearchResult'
+              example:
+                data:
+                  - kind: person
+                    id: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002
+                    name: Awa Dossou
+                    phone: '+2290197000045'
+                    phoneMasked: '+229********45'
+                    ifu: null
+                    status: active
+                    createdAt: '2026-10-19T12:00:00.000Z'
+                nextCursor: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /api/v1/admin/customers/{userId}:
+    get:
+      tags: [Fiche client (back-office)]
+      operationId: getCustomerFile
+      summary: Fiche d'une personne
+      description: |
+        Tout ce que KSP sait d'un client, lu dans chaque service au moment de l'appel (rien n'est recopié) :
+        son identité et ses organisations (`identity`), puis un bloc par activité, jamais de liste mélangée :
+        `wallet` (portefeuille), `cleaning` (Nettoyage), `recovery` (Recouvrement), `billing` (factures et
+        paiements). Les blocs d'activité portent sur le titulaire « personne » : filtres `customerId`,
+        `creditorId` et portefeuille `user` de ce compte.
+
+        Chaque bloc porte `status` :
+        - `ok` : `data` est rempli ;
+        - `unavailable` : le service du bloc est en panne ou trop lent ; la fiche est rendue quand même,
+          `data` est null ;
+        - `forbidden` : l'appelant n'a pas le droit de ce bloc ; `data` est null et `links` est vide.
+
+        Les blocs sont lus en parallèle, chacun avec son délai. `links` donne, pour « voir tout », les routes
+        des listes détaillées existantes, avec leur filtre.
+
+        Droit de chaque bloc (permissions déclarées par identity, R-RB-01 ; le service du bloc revérifie
+        ensuite ses propres droits, et son refus rend aussi `forbidden`. Pour le Nettoyage, cleaning exige
+        ses propres permissions de lecture, `cleaning.request.read`, `cleaning.program.read` et
+        `cleaning.claim.manage` ; chacune ouvre sa partie du bloc) :
+        - `identity` : `identity.customer.read` (la permission de la route) ;
+        - `wallet` : `identity.customer.read_wallet` ;
+        - `cleaning` : `identity.customer.read_cleaning` ;
+        - `recovery` : `identity.customer.read_recovery` ;
+        - `billing` : `identity.customer.read_billing`.
+
+        Rôles par défaut : `finance_officer` et `super_admin` portent le droit de tous les blocs ;
+        `cleaning_admin` l'identité et le bloc Nettoyage ; `recovery_admin` l'identité et le bloc Recouvrement.
+        Le bloc Nettoyage demande en plus les permissions de lecture de cleaning : son catalogue (version 1)
+        ne les livre pas à `finance_officer`, à qui le super administrateur les coche (R-RB-02).
+
+        Téléphone et e-mail complets (`phone`, `email`) seulement avec `identity.customer.read_contact`
+        (par défaut : `finance_officer`, `super_admin`) ; les autres lisent `phoneMasked` et `emailMasked`.
+        Une lecture avec les coordonnées complètes est tracée dans le journal d'audit d'identity (auteur,
+        client, date), sans donnée personnelle.
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED` (400), `IDENTITY_USER_NOT_FOUND` (404 : compte inconnu,
+        supprimé, ou compte du personnel), `IDENTITY_UNAVAILABLE` (503 : sans identity, pas de fiche).
+
+        Permission : `identity.customer.read` (seule condition d'accès, R-RB-02). Rôles par défaut qui la portent : `finance_officer`, `cleaning_admin`, `recovery_admin`, `super_admin` ; double authentification faite pendant la session (12 heures au plus).
+      x-ksp-grpc: ksp.identity.v1.CustomerAdminService/GetCustomer
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: identity.customer.read
+      x-ksp-default-roles:
+        - finance_officer
+        - cleaning_admin
+        - recovery_admin
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          description: Identifiant du compte KSP du client (UUID).
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Fiche du client
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerFile'
+              examples:
+                finance:
+                  summary: Finance — tous les blocs, coordonnées complètes
+                  value:
+                    kind: person
+                    identity:
+                      status: ok
+                      data:
+                        userId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002
+                        firstName: Awa
+                        lastName: Dossou
+                        phone: '+2290197000045'
+                        phoneMasked: '+229********45'
+                        email: awa.dossou@exemple.bj
+                        emailMasked: a***@exemple.bj
+                        emailVerified: true
+                        status: active
+                        createdAt: '2026-10-19T12:00:00.000Z'
+                        suspendedAt: null
+                        suspensionReason: null
+                        deletionRequestedAt: null
+                        deletionScheduledFor: null
+                        organizations:
+                          - organizationId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01
+                            legalName: SARL Bénin Propre
+                            status: active
+                            role: org_admin
+                            joinedAt: '2026-10-27T10:00:00.000Z'
+                      links:
+                        - name: organization
+                          path: /api/v1/admin/customers/organizations/0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01
+                          query: {}
+                    wallet:
+                      status: ok
+                      data:
+                        prepaidBalance: { amount: 25000, currency: XOF }
+                        owedBalance: { amount: 0, currency: XOF }
+                        lastEntries: []
+                        pendingWithdrawals: []
+                        pendingPayouts: []
+                      links:
+                        - name: wallet
+                          path: /api/v1/admin/wallet/holders/user/0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002
+                          query: {}
+                        - name: statement
+                          path: /api/v1/admin/wallet/holders/user/0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002/statement
+                          query: {}
+                        - name: withdrawals
+                          path: /api/v1/admin/wallet/withdrawals
+                          query: { holderType: user, holderId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                        - name: payouts
+                          path: /api/v1/admin/wallet/payouts
+                          query: { holderType: user, holderId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                    cleaning:
+                      status: ok
+                      data:
+                        requests: { total: 3, latest: [] }
+                        activePrograms: { total: 1, latest: [] }
+                        unpaidSessions:
+                          count: 2
+                          amountDue: { amount: 30000, currency: XOF }
+                          complete: true
+                        openClaims: { total: 0, latest: [] }
+                      links:
+                        - name: requests
+                          path: /api/v1/admin/cleaning/requests
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                        - name: programs
+                          path: /api/v1/admin/cleaning/programs
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                        - name: claims
+                          path: /api/v1/admin/cleaning/claims
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                    recovery:
+                      status: unavailable
+                      data: null
+                      links:
+                        - name: cases
+                          path: /api/v1/admin/recovery/cases
+                          query: { creditorId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                        - name: commissionInvoices
+                          path: /api/v1/admin/billing/commission-invoices
+                          query: { creditorId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                    billing:
+                      status: ok
+                      data:
+                        unpaidInvoices:
+                          count: 1
+                          amountDue: { amount: 15000, currency: XOF }
+                          complete: true
+                        latestInvoices: []
+                        latestPayments: []
+                      links:
+                        - name: invoices
+                          path: /api/v1/admin/billing/invoices
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                        - name: payments
+                          path: /api/v1/admin/payment/payments
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                adminNettoyage:
+                  summary: Administrateur du Nettoyage — identité masquée et bloc Nettoyage seulement
+                  value:
+                    kind: person
+                    identity:
+                      status: ok
+                      data:
+                        userId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002
+                        firstName: Awa
+                        lastName: Dossou
+                        phone: null
+                        phoneMasked: '+229********45'
+                        email: null
+                        emailMasked: a***@exemple.bj
+                        emailVerified: true
+                        status: active
+                        createdAt: '2026-10-19T12:00:00.000Z'
+                        suspendedAt: null
+                        suspensionReason: null
+                        deletionRequestedAt: null
+                        deletionScheduledFor: null
+                        organizations: []
+                      links: []
+                    wallet: { status: forbidden, data: null, links: [] }
+                    cleaning:
+                      status: ok
+                      data:
+                        requests: { total: 3, latest: [] }
+                        activePrograms: { total: 1, latest: [] }
+                        unpaidSessions: { count: 0, amountDue: null, complete: true }
+                        openClaims: { total: 0, latest: [] }
+                      links:
+                        - name: requests
+                          path: /api/v1/admin/cleaning/requests
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                        - name: programs
+                          path: /api/v1/admin/cleaning/programs
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                        - name: claims
+                          path: /api/v1/admin/cleaning/claims
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                    recovery: { status: forbidden, data: null, links: [] }
+                    billing: { status: forbidden, data: null, links: [] }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /api/v1/admin/customers/organizations/{organizationId}:
+    get:
+      tags: [Fiche client (back-office)]
+      operationId: getCustomerOrganizationFile
+      summary: Fiche d'une organisation
+      description: |
+        Informations légales de l'organisation, son état, ses membres et leurs rôles (`organization`), puis les
+        mêmes blocs d'activité que la fiche d'une personne, pour le titulaire « organisation » : filtres
+        `organizationId`, `creditorId` et portefeuille `organization` de cette organisation. Mêmes règles :
+        `status` par bloc (`ok`, `unavailable`, `forbidden`), lecture en parallèle au moment de l'appel, `links`
+        vers les listes détaillées, droit de chaque bloc et coordonnées des membres (`phone` avec
+        `identity.customer.read_contact`, `phoneMasked` sinon ; lecture complète tracée).
+
+        `cleaning.data.unpaidSessions` est null : une organisation règle ses séances par facture mensuelle
+        (voir `billing.data.unpaidInvoices`).
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED` (400), `IDENTITY_ORGANIZATION_NOT_FOUND` (404),
+        `IDENTITY_UNAVAILABLE` (503 : sans identity, pas de fiche).
+
+        Permission : `identity.customer.read` (seule condition d'accès, R-RB-02). Rôles par défaut qui la portent : `finance_officer`, `cleaning_admin`, `recovery_admin`, `super_admin` ; double authentification faite pendant la session (12 heures au plus).
+      x-ksp-grpc: ksp.identity.v1.CustomerAdminService/GetCustomerOrganization
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: identity.customer.read
+      x-ksp-default-roles:
+        - finance_officer
+        - cleaning_admin
+        - recovery_admin
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: organizationId
+          in: path
+          required: true
+          description: Identifiant de l'organisation (UUID).
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Fiche de l'organisation
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerOrganizationFile'
+              example:
+                kind: organization
+                organization:
+                  status: ok
+                  data:
+                    organizationId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01
+                    legalName: SARL Bénin Propre
+                    address: Lot 1234, Haie Vive, Cotonou
+                    ifu: '3201912345678'
+                    rccm: null
+                    billingEmail: compta@beninpropre.bj
+                    status: active
+                    createdAt: '2026-10-27T10:00:00.000Z'
+                    createdBy: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002
+                    reviewedAt: '2026-10-27T11:00:00.000Z'
+                    rejectionReason: null
+                    suspendedAt: null
+                    suspensionReason: null
+                    members:
+                      - userId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002
+                        firstName: Awa
+                        lastName: Dossou
+                        phone: '+2290197000045'
+                        phoneMasked: '+229********45'
+                        role: org_admin
+                        joinedAt: '2026-10-27T10:00:00.000Z'
+                  links:
+                    - name: member
+                      path: /api/v1/admin/customers/0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002
+                      query: {}
+                wallet:
+                  status: ok
+                  data:
+                    prepaidBalance: { amount: 150000, currency: XOF }
+                    owedBalance: { amount: 420000, currency: XOF }
+                    lastEntries: []
+                    pendingWithdrawals: []
+                    pendingPayouts: []
+                  links:
+                    - name: wallet
+                      path: /api/v1/admin/wallet/holders/organization/0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01
+                      query: {}
+                    - name: statement
+                      path: /api/v1/admin/wallet/holders/organization/0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01/statement
+                      query: {}
+                    - name: withdrawals
+                      path: /api/v1/admin/wallet/withdrawals
+                      query: { holderType: organization, holderId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                    - name: payouts
+                      path: /api/v1/admin/wallet/payouts
+                      query: { holderType: organization, holderId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                cleaning:
+                  status: ok
+                  data:
+                    requests: { total: 2, latest: [] }
+                    activePrograms: { total: 1, latest: [] }
+                    unpaidSessions: null
+                    openClaims: { total: 0, latest: [] }
+                  links:
+                    - name: requests
+                      path: /api/v1/admin/cleaning/requests
+                      query: { organizationId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                    - name: programs
+                      path: /api/v1/admin/cleaning/programs
+                      query: { organizationId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                    - name: claims
+                      path: /api/v1/admin/cleaning/claims
+                      query: { organizationId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                recovery:
+                  status: ok
+                  data:
+                    cases:
+                      total: 4
+                      entrustedAmount: { amount: 2400000, currency: XOF }
+                      recoveredAmount: { amount: 420000, currency: XOF }
+                      complete: true
+                      latest: []
+                  links:
+                    - name: cases
+                      path: /api/v1/admin/recovery/cases
+                      query: { creditorId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                    - name: commissionInvoices
+                      path: /api/v1/admin/billing/commission-invoices
+                      query: { creditorId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                billing:
+                  status: ok
+                  data:
+                    unpaidInvoices:
+                      count: 0
+                      amountDue: { amount: 0, currency: XOF }
+                      complete: true
+                    latestInvoices: []
+                    latestPayments: []
+                  links:
+                    - name: invoices
+                      path: /api/v1/admin/billing/invoices
+                      query: { organizationId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                    - name: payments
+                      path: /api/v1/admin/payment/payments
+                      query: { organizationId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -25581,6 +26069,589 @@ components:
               origin:
                 enum: [default, custom]
                 description: v2 — livré par un service, ou créé par le super administrateur.
+
+    # Fiche client (back-office)
+    SearchCustomersRequest:
+      type: object
+      additionalProperties: false
+      required: [query]
+      description: Recherche d'un client. La recherche voyage dans le corps, jamais dans l'adresse.
+      properties:
+        query:
+          type: string
+          minLength: 2
+          maxLength: 100
+          description: |
+            Personne : numéro E.164 complet, ou nom (2 lettres au moins). Organisation : IFU (13 chiffres) ou
+            raison sociale (2 caractères au moins).
+        kind:
+          enum: [person, organization]
+          default: person
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 20
+        cursor:
+          type: string
+          format: uuid
+          description: Valeur `nextCursor` de la page précédente.
+
+    CustomerSummary:
+      type: object
+      additionalProperties: false
+      required: [kind, id, name, phone, phoneMasked, ifu, status, createdAt]
+      description: Une ligne de la recherche de clients, personne ou organisation.
+      properties:
+        kind:
+          enum: [person, organization]
+        id:
+          type: string
+          format: uuid
+          description: Compte (personne) ou organisation.
+        name:
+          type: [string, 'null']
+          description: Prénom et nom (null tant que le profil n'est pas complété), ou raison sociale.
+        phone:
+          type: [string, 'null']
+          description: |
+            Personne : numéro complet avec `identity.customer.read_contact` ; null sinon, et pour une
+            organisation.
+        phoneMasked:
+          type: [string, 'null']
+          description: Indicatif et deux derniers chiffres ; null sans numéro, et pour une organisation.
+        ifu:
+          type: [string, 'null']
+          description: Organisation seulement.
+        status:
+          type: string
+          description: |
+            État du compte pour une personne (valeurs de `UserStatus`), de l'organisation sinon (valeurs de
+            `OrganizationStatus`).
+        createdAt:
+          type: string
+          format: date-time
+
+    CustomerSearchResult:
+      type: object
+      additionalProperties: false
+      required: [data, nextCursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/CustomerSummary'
+        nextCursor:
+          type: [string, 'null']
+          format: uuid
+
+    CustomerBlockStatus:
+      enum: [ok, unavailable, forbidden]
+      description: |
+        `ok` : bloc lu, `data` rempli ; `unavailable` : service du bloc en panne ou trop lent, la fiche est
+        rendue quand même ; `forbidden` : l'appelant n'a pas le droit de ce bloc (bloc vide).
+
+    CustomerBlockLink:
+      type: object
+      additionalProperties: false
+      required: [name, path, query]
+      description: Route `GET` existante de la liste ou de la fiche détaillée (« voir tout »), avec son filtre.
+      properties:
+        name:
+          type: string
+          description: Nom stable du lien dans le bloc (`requests`, `statement`, `invoices`…).
+        path:
+          type: string
+          description: Chemin de la route, paramètres de chemin déjà remplis.
+        query:
+          type: object
+          description: Paramètres de requête à passer pour ne lire que ce client.
+          additionalProperties:
+            type: string
+
+    CustomerMembership:
+      type: object
+      additionalProperties: false
+      required: [organizationId, legalName, status, role, joinedAt]
+      description: Une organisation dont la personne est membre, avec son rôle.
+      properties:
+        organizationId:
+          type: string
+          format: uuid
+        legalName:
+          type: string
+        status:
+          $ref: '#/components/schemas/OrganizationStatus'
+        role:
+          $ref: '#/components/schemas/OrgRole'
+        joinedAt:
+          type: string
+          format: date-time
+
+    CustomerIdentity:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          userId,
+          firstName,
+          lastName,
+          phone,
+          phoneMasked,
+          email,
+          emailMasked,
+          emailVerified,
+          status,
+          createdAt,
+          suspendedAt,
+          suspensionReason,
+          deletionRequestedAt,
+          deletionScheduledFor,
+          organizations,
+        ]
+      description: Identité d'une personne, lue dans identity.
+      properties:
+        userId:
+          type: string
+          format: uuid
+        firstName:
+          type: [string, 'null']
+        lastName:
+          type: [string, 'null']
+        phone:
+          type: [string, 'null']
+          description: Numéro complet avec `identity.customer.read_contact` ; null sinon.
+        phoneMasked:
+          type: [string, 'null']
+          description: Indicatif et deux derniers chiffres ; null si le compte n'a pas de numéro.
+        email:
+          type: [string, 'null']
+          description: Adresse complète avec `identity.customer.read_contact` ; null sinon.
+        emailMasked:
+          type: [string, 'null']
+          description: Première lettre et domaine ; null si le compte n'a pas d'adresse.
+        emailVerified:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/UserStatus'
+        createdAt:
+          type: string
+          format: date-time
+        suspendedAt:
+          type: [string, 'null']
+          format: date-time
+          description: Suspension en cours ; null sinon.
+        suspensionReason:
+          type: [string, 'null']
+        deletionRequestedAt:
+          type: [string, 'null']
+          format: date-time
+          description: Suppression du compte demandée (UC-ID-11) ; null sinon.
+        deletionScheduledFor:
+          type: [string, 'null']
+          format: date-time
+          description: Date prévue de l'anonymisation ; null sans demande.
+        organizations:
+          type: array
+          description: Organisations dont la personne est membre, les plus récentes d'abord, tous états confondus.
+          items:
+            $ref: '#/components/schemas/CustomerMembership'
+
+    CustomerIdentityBlock:
+      type: object
+      additionalProperties: false
+      required: [status, data, links]
+      description: Identité de la personne. Toujours `ok` (sans identity, la fiche n'est pas rendue).
+      properties:
+        status:
+          const: ok
+        data:
+          $ref: '#/components/schemas/CustomerIdentity'
+        links:
+          type: array
+          description: Fiche de chaque organisation dont la personne est membre (`organization`).
+          items:
+            $ref: '#/components/schemas/CustomerBlockLink'
+
+    CustomerOrganizationMember:
+      type: object
+      additionalProperties: false
+      required: [userId, firstName, lastName, phone, phoneMasked, role, joinedAt]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        firstName:
+          type: [string, 'null']
+        lastName:
+          type: [string, 'null']
+        phone:
+          type: [string, 'null']
+          description: Numéro complet avec `identity.customer.read_contact` ; null sinon.
+        phoneMasked:
+          type: [string, 'null']
+        role:
+          $ref: '#/components/schemas/OrgRole'
+        joinedAt:
+          type: string
+          format: date-time
+
+    CustomerOrganization:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          organizationId,
+          legalName,
+          address,
+          ifu,
+          rccm,
+          billingEmail,
+          status,
+          createdAt,
+          createdBy,
+          reviewedAt,
+          rejectionReason,
+          suspendedAt,
+          suspensionReason,
+          members,
+        ]
+      description: Informations légales, état et membres d'une organisation, lus dans identity.
+      properties:
+        organizationId:
+          type: string
+          format: uuid
+        legalName:
+          type: string
+          description: Raison sociale.
+        address:
+          type: string
+        ifu:
+          type: string
+        rccm:
+          type: [string, 'null']
+        billingEmail:
+          type: [string, 'null']
+          format: email
+          description: E-mail de facturation confirmé ; null sinon.
+        status:
+          $ref: '#/components/schemas/OrganizationStatus'
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          format: uuid
+          description: Compte qui a demandé la création.
+        reviewedAt:
+          type: [string, 'null']
+          format: date-time
+          description: Validation ou refus par KSP ; null tant que la demande est en attente.
+        rejectionReason:
+          type: [string, 'null']
+        suspendedAt:
+          type: [string, 'null']
+          format: date-time
+        suspensionReason:
+          type: [string, 'null']
+        members:
+          type: array
+          description: Membres actifs et leurs rôles.
+          items:
+            $ref: '#/components/schemas/CustomerOrganizationMember'
+
+    CustomerOrganizationBlock:
+      type: object
+      additionalProperties: false
+      required: [status, data, links]
+      description: Organisation et membres. Toujours `ok` (sans identity, la fiche n'est pas rendue).
+      properties:
+        status:
+          const: ok
+        data:
+          $ref: '#/components/schemas/CustomerOrganization'
+        links:
+          type: array
+          description: Fiche de chaque membre (`member`).
+          items:
+            $ref: '#/components/schemas/CustomerBlockLink'
+
+    CustomerWalletData:
+      type: object
+      additionalProperties: false
+      required: [prepaidBalance, owedBalance, lastEntries, pendingWithdrawals, pendingPayouts]
+      description: Portefeuille du titulaire, lu dans wallet (ADR-042, ADR-046).
+      properties:
+        prepaidBalance:
+          $ref: '#/components/schemas/Money'
+          description: Solde du portefeuille prépayé.
+        owedBalance:
+          $ref: '#/components/schemas/Money'
+          description: Fonds que KSP doit au titulaire comme créancier (encaissements pas encore reversés).
+        lastEntries:
+          type: array
+          maxItems: 10
+          description: Les 10 derniers mouvements, les plus récents d'abord (prépayé et fonds dus).
+          items:
+            $ref: '#/components/schemas/WalletStatementLine'
+        pendingWithdrawals:
+          type: array
+          description: |
+            Retraits en cours (`requested`, `awaiting_approval`, `submitted`), les plus récents d'abord ; 20 au
+            plus par statut.
+          items:
+            $ref: '#/components/schemas/Withdrawal'
+        pendingPayouts:
+          type: array
+          description: |
+            Reversements en cours (`pending_submission`, `submitted`), les plus récents d'abord ; 20 au plus
+            par statut.
+          items:
+            $ref: '#/components/schemas/WalletPayout'
+
+    CustomerWalletBlock:
+      type: object
+      additionalProperties: false
+      required: [status, data, links]
+      properties:
+        status:
+          $ref: '#/components/schemas/CustomerBlockStatus'
+        data:
+          oneOf:
+            - $ref: '#/components/schemas/CustomerWalletData'
+            - type: 'null'
+        links:
+          type: array
+          description: '`wallet`, `statement`, `withdrawals`, `payouts` ; vide si `forbidden`.'
+          items:
+            $ref: '#/components/schemas/CustomerBlockLink'
+
+    CustomerUnpaidTotal:
+      type: object
+      additionalProperties: false
+      required: [count, amountDue, complete]
+      description: Nombre et montant d'impayés, calculés à la lecture.
+      properties:
+        count:
+          type: integer
+          minimum: 0
+        amountDue:
+          oneOf:
+            - $ref: '#/components/schemas/Money'
+            - type: 'null'
+          description: Reste dû. Null quand le service ne montre pas les montants à l'appelant.
+        complete:
+          type: boolean
+          description: |
+            false : il y en a plus que la gateway n'en lit en un appel (100 par liste) ; le nombre et le montant
+            sont alors des minimums.
+
+    CustomerCleaningData:
+      type: object
+      additionalProperties: false
+      required: [requests, activePrograms, unpaidSessions, openClaims]
+      description: |
+        Activité Nettoyage du client, lue dans cleaning. Chaque partie est lue avec la permission que
+        cleaning exige pour sa liste détaillée ; une partie que cleaning refuse à l'appelant est null, et le
+        bloc est `forbidden` quand il les refuse toutes.
+      properties:
+        requests:
+          type: [object, 'null']
+          description: Null sans la permission `cleaning.request.read`.
+          additionalProperties: false
+          required: [total, latest]
+          properties:
+            total:
+              type: integer
+              minimum: 0
+              description: Nombre de demandes du client, tous états confondus.
+            latest:
+              type: array
+              maxItems: 5
+              description: Les 5 dernières demandes.
+              items:
+                $ref: '#/components/schemas/CleaningRequestSummary'
+        activePrograms:
+          type: [object, 'null']
+          description: Null sans la permission `cleaning.program.read`.
+          additionalProperties: false
+          required: [total, latest]
+          properties:
+            total:
+              type: integer
+              minimum: 0
+              description: Nombre de programmes en cours (`in_progress`).
+            latest:
+              type: array
+              maxItems: 5
+              items:
+                $ref: '#/components/schemas/CleaningProgram'
+        unpaidSessions:
+          oneOf:
+            - $ref: '#/components/schemas/CustomerUnpaidTotal'
+            - type: 'null'
+          description: |
+            Séances impayées d'un particulier : séances en retard de paiement (`paymentStatus = overdue`) de ses
+            programmes en cours ou suspendus (10 programmes lus au plus). Null pour une organisation, qui règle
+            par facture mensuelle, et sans la permission `cleaning.program.read`.
+        openClaims:
+          type: [object, 'null']
+          description: Null sans la permission `cleaning.claim.manage`.
+          additionalProperties: false
+          required: [total, latest]
+          properties:
+            total:
+              type: integer
+              minimum: 0
+              description: Nombre de réclamations non closes (`open`, `in_progress`).
+            latest:
+              type: array
+              maxItems: 5
+              items:
+                $ref: '#/components/schemas/CleaningClaim'
+
+    CustomerCleaningBlock:
+      type: object
+      additionalProperties: false
+      required: [status, data, links]
+      properties:
+        status:
+          $ref: '#/components/schemas/CustomerBlockStatus'
+        data:
+          oneOf:
+            - $ref: '#/components/schemas/CustomerCleaningData'
+            - type: 'null'
+        links:
+          type: array
+          description: '`requests`, `programs`, `claims` ; vide si `forbidden`.'
+          items:
+            $ref: '#/components/schemas/CustomerBlockLink'
+
+    CustomerRecoveryData:
+      type: object
+      additionalProperties: false
+      required: [cases]
+      description: Activité Recouvrement du client comme créancier, lue dans recovery.
+      properties:
+        cases:
+          type: object
+          additionalProperties: false
+          required: [total, entrustedAmount, recoveredAmount, complete, latest]
+          properties:
+            total:
+              type: integer
+              minimum: 0
+              description: Nombre de dossiers confiés, tous états confondus.
+            entrustedAmount:
+              $ref: '#/components/schemas/Money'
+              description: Montant confié, somme des montants dus (`due`) des dossiers.
+            recoveredAmount:
+              $ref: '#/components/schemas/Money'
+              description: Montant recouvré, somme des montants payés (`paid`) des dossiers.
+            complete:
+              type: boolean
+              description: |
+                false : le créancier a plus de 100 dossiers ; les deux montants portent sur les 100 derniers.
+            latest:
+              type: array
+              maxItems: 5
+              description: Les 5 derniers dossiers.
+              items:
+                $ref: '#/components/schemas/RecoveryCaseSummary'
+
+    CustomerRecoveryBlock:
+      type: object
+      additionalProperties: false
+      required: [status, data, links]
+      properties:
+        status:
+          $ref: '#/components/schemas/CustomerBlockStatus'
+        data:
+          oneOf:
+            - $ref: '#/components/schemas/CustomerRecoveryData'
+            - type: 'null'
+        links:
+          type: array
+          description: '`cases`, `commissionInvoices` ; vide si `forbidden`.'
+          items:
+            $ref: '#/components/schemas/CustomerBlockLink'
+
+    CustomerBillingData:
+      type: object
+      additionalProperties: false
+      required: [unpaidInvoices, latestInvoices, latestPayments]
+      description: Factures du client (billing) et paiements par Mobile Money (payment).
+      properties:
+        unpaidInvoices:
+          $ref: '#/components/schemas/CustomerUnpaidTotal'
+          description: Nombre et reste dû des factures impayées (`overdue`).
+        latestInvoices:
+          type: array
+          maxItems: 5
+          description: Les 5 dernières factures, tous états confondus.
+          items:
+            $ref: '#/components/schemas/Invoice'
+        latestPayments:
+          type: array
+          maxItems: 5
+          description: Les 5 derniers paiements par Mobile Money.
+          items:
+            $ref: '#/components/schemas/Payment'
+
+    CustomerBillingBlock:
+      type: object
+      additionalProperties: false
+      required: [status, data, links]
+      properties:
+        status:
+          $ref: '#/components/schemas/CustomerBlockStatus'
+        data:
+          oneOf:
+            - $ref: '#/components/schemas/CustomerBillingData'
+            - type: 'null'
+        links:
+          type: array
+          description: '`invoices`, `payments` ; vide si `forbidden`.'
+          items:
+            $ref: '#/components/schemas/CustomerBlockLink'
+
+    CustomerFile:
+      type: object
+      additionalProperties: false
+      required: [kind, identity, wallet, cleaning, recovery, billing]
+      description: Fiche d'une personne, avec son identité puis un bloc par activité.
+      properties:
+        kind:
+          const: person
+        identity:
+          $ref: '#/components/schemas/CustomerIdentityBlock'
+        wallet:
+          $ref: '#/components/schemas/CustomerWalletBlock'
+        cleaning:
+          $ref: '#/components/schemas/CustomerCleaningBlock'
+        recovery:
+          $ref: '#/components/schemas/CustomerRecoveryBlock'
+        billing:
+          $ref: '#/components/schemas/CustomerBillingBlock'
+
+    CustomerOrganizationFile:
+      type: object
+      additionalProperties: false
+      required: [kind, organization, wallet, cleaning, recovery, billing]
+      description: Fiche d'une organisation, avec ses informations légales et ses membres, puis un bloc par activité.
+      properties:
+        kind:
+          const: organization
+        organization:
+          $ref: '#/components/schemas/CustomerOrganizationBlock'
+        wallet:
+          $ref: '#/components/schemas/CustomerWalletBlock'
+        cleaning:
+          $ref: '#/components/schemas/CustomerCleaningBlock'
+        recovery:
+          $ref: '#/components/schemas/CustomerRecoveryBlock'
+        billing:
+          $ref: '#/components/schemas/CustomerBillingBlock'
 
     Jwks:
       type: object
