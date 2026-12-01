@@ -89,6 +89,10 @@ import { RecoveryHttpController } from './interfaces/http/recovery.controller';
 import { FileHttpController } from './interfaces/http/file.controller';
 import { PaymentHttpController } from './interfaces/http/payment.controller';
 import { WalletHttpController } from './interfaces/http/wallet.controller';
+// --- Finance (ADR-065) ---------------------------------------------------------------------------
+import { type FinanceApi } from './application/wallet/finance.ports';
+import { FinanceGrpcAdapter } from './infrastructure/grpc/finance-grpc.adapter';
+import { FinanceHttpController } from './interfaces/http/finance.controller';
 import { RefreshCookies } from './interfaces/http/refresh-cookie';
 import { RouteGuard } from './interfaces/http/route.guard';
 // Fiche client
@@ -119,6 +123,7 @@ import {
   PAYMENT_SIMULATION_ROUTE,
   WALLET_API,
   WALLET_GRPC_CLIENT,
+  FINANCE_API,
   RATE_LIMITER,
   // Fiche client
   CUSTOMERS_API,
@@ -168,6 +173,8 @@ export class AppModule {
         RecoveryAdminHttpController,
         // Fiche client
         CustomerHttpController,
+        // Finance (ADR-065)
+        FinanceHttpController,
       ],
       providers: [
         ReadinessRegistry,
@@ -370,6 +377,22 @@ export class AppModule {
                 admin: grpc.getService<walletV1.WalletAdminServiceClient>(walletV1.WALLET_ADMIN_SERVICE_NAME),
               },
               // Coupe-circuit propre à wallet : une panne n'affecte pas les autres routes (UC-GW-07).
+              new GrpcCaller({
+                target: 'wallet',
+                defaultDeadlineMs: config.GRPC_DEADLINE_MS,
+                ...(serviceTokens ? { serviceTokenProvider: serviceTokens } : {}),
+              }),
+            ),
+        },
+        // --- Finance (ADR-065) : lecture de la finance, par le client gRPC de wallet ------------
+        {
+          provide: FINANCE_API,
+          inject: [WALLET_GRPC_CLIENT, SERVICE_TOKEN_PROVIDER],
+          useFactory: (grpc: ClientGrpc, serviceTokens: ServiceTokenProvider | null): FinanceApi =>
+            new FinanceGrpcAdapter(
+              grpc.getService<walletV1.WalletFinanceServiceClient>(walletV1.WALLET_FINANCE_SERVICE_NAME),
+              // Coupe-circuit propre à la lecture de la finance : un export lent n'ouvre pas celui du
+              // portefeuille des clients.
               new GrpcCaller({
                 target: 'wallet',
                 defaultDeadlineMs: config.GRPC_DEADLINE_MS,

@@ -83,10 +83,17 @@ model LedgerTransaction {
   objectId              String?  @map("object_id") @db.Uuid
   objectPart            String?  @map("object_part")
   createdAt             DateTime @map("created_at") @db.Timestamptz(3)
+  /// Activité (cleaning, recovery, wallet) et poste (ADR-065) : colonnes calculées par la base à
+  /// l'écriture (GENERATED ALWAYS, fonction ledger_classification), jamais écrites par l'application.
+  activity              String   @default(dbgenerated())
+  category              String   @default(dbgenerated())
 
   @@unique([caller, reference])
   @@index([holderType, holderId])
   @@index([objectType, objectId])
+  @@index([createdAt, id])
+  @@index([activity, category, createdAt, id])
+  @@index([kind, createdAt, id])
   @@map("ledger_transactions")
 }
 
@@ -103,6 +110,7 @@ model LedgerEntry {
 
   @@index([accountCode, id])
   @@index([transactionId])
+  @@index([accountCode, createdAt, id])
   @@map("ledger_entries")
 }
 

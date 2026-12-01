@@ -161,6 +161,30 @@ export function presentFeeReceipt(value: billingV1.FeeReceipt) {
   };
 }
 
+/** Avoir sur une facture émise (R-PE-07) : montants positifs. */
+export function presentCreditNote(value: billingV1.CreditNote) {
+  return {
+    id: value.id,
+    number: value.number,
+    invoiceId: value.invoiceId,
+    invoiceNumber: value.invoiceNumber,
+    customerId: value.customerId,
+    organizationId: orNull(value.organizationId),
+    lines: value.lines.map((line) => ({
+      label: line.label,
+      quantity: line.quantity,
+      unitPrice: money(line.unitPrice),
+      amount: money(line.amount),
+    })),
+    total: money(value.total),
+    reason: value.reason,
+    issuedBy: value.issuedBy,
+    issuedAt: value.issuedAt,
+    appliedToBalance: money(value.appliedToBalance),
+    creditedToWallet: money(value.creditedToWallet),
+  };
+}
+
 const commissionList = (res: { commissionInvoices: billingV1.CommissionInvoice[]; nextCursor: string }) => ({
   data: res.commissionInvoices.map(presentCommissionInvoice),
   nextCursor: res.nextCursor || null,
@@ -296,6 +320,28 @@ export class BillingGrpcAdapter implements BillingApi {
         ),
       ),
     );
+  }
+
+  async listCreditNotes(
+    value: Page,
+    filters: {
+      invoiceId?: string | undefined;
+      customerId?: string | undefined;
+      organizationId?: string | undefined;
+    },
+  ): Promise<Json> {
+    const res = await this.read('listCreditNotes', (m) =>
+      this.clients.admin.listCreditNotes(
+        {
+          page: page(value),
+          invoiceId: filters.invoiceId ?? '',
+          customerId: filters.customerId ?? '',
+          organizationId: filters.organizationId ?? '',
+        },
+        m,
+      ),
+    );
+    return { data: res.creditNotes.map(presentCreditNote), nextCursor: res.nextCursor || null };
   }
 
   async getCommissionInvoice(id: string): Promise<Json> {

@@ -25,3 +25,5 @@ export const RECOVERY_GRPC_CLIENT = Symbol('RECOVERY_GRPC_CLIENT');
 export const RECOVERY_API = Symbol('RECOVERY_API');
 // Fiche client
 export const CUSTOMERS_API = Symbol('CUSTOMERS_API');
+// Finance (ADR-065) : lecture de la finance de wallet.
+export const FINANCE_API = Symbol('FINANCE_API');

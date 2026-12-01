@@ -14,7 +14,8 @@ import { BillingErrors } from '../shared/errors';
 import { requireUuid } from '../shared/validation';
 import { MonthlyBillingErrors } from './errors';
 import { paidEvent } from './invoice-events';
-import { type MonthlyBillingDeps } from './ports';
+import { type PageRequest, type PageResult } from '../ports';
+import { type CreditNoteFilter, type MonthlyBillingDeps } from './ports';
 
 /** Services autorisés à émettre un avoir (billing.proto : BILLING_ISSUER_CALLERS). */
 export const CREDIT_NOTE_ISSUER_CALLERS = ['cleaning'] as const;
@@ -189,6 +190,31 @@ export class ListInvoiceCreditNotesUseCase {
   async execute(invoiceId: string): Promise<CreditNote[]> {
     requireStaff(CREDIT_NOTE_STAFF);
     return this.deps.monthly.listCreditNotes(requireUuid('invoiceId', invoiceId));
+  }
+}
+
+/**
+ * BillingAdminService.ListCreditNotes (R-PE-07) : avoirs émis, les plus récents d'abord, filtrés par
+ * facture, client ou organisation (lecture seule, finance avec double authentification de la session).
+ */
+export class ListCreditNotesUseCase {
+  constructor(private readonly deps: MonthlyBillingDeps) {}
+
+  async execute(input: {
+    page: PageRequest;
+    invoiceId?: string | undefined;
+    customerId?: string | undefined;
+    organizationId?: string | undefined;
+  }): Promise<PageResult<CreditNote>> {
+    requireStaff(CREDIT_NOTE_STAFF);
+    const filter: CreditNoteFilter = {
+      ...(input.invoiceId ? { invoiceId: requireUuid('invoiceId', input.invoiceId) } : {}),
+      ...(input.customerId ? { customerId: requireUuid('customerId', input.customerId) } : {}),
+      ...(input.organizationId
+        ? { organizationId: requireUuid('organizationId', input.organizationId) }
+        : {}),
+    };
+    return this.deps.monthly.searchCreditNotes(filter, input.page);
   }
 }
 

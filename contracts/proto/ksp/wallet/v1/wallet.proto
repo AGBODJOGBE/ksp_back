@@ -18,6 +18,10 @@ import "ksp/common/v1/money.proto";
 //   dont la recharge de son portefeuille prépayé.
 // - WalletAdminService : back-office (finance_officer, super_admin, double authentification), dont
 //   le crédit manuel d'un portefeuille prépayé (remboursement, recharge reçue non créditée).
+// - WalletFinanceService : lecture de la finance (ADR-065, gateway seulement) : portefeuille de la
+//   plateforme (ce que chaque activité a rapporté à KSP, par poste) et historique de toutes les
+//   transactions, avec export CSV. Droits par permission du jeton (catalogue déclaré à identity,
+//   ADR-057), et non par rôle ; double authentification du back-office.
 //
 // Règles :
 // - écritures immuables : une transaction équilibrée (débits = crédits) ne se modifie jamais, une
@@ -61,6 +65,29 @@ import "ksp/common/v1/money.proto";
 //   de cet événement (commercial_gesture, topUpChannel, forObject) n'existent qu'en version 2
 //   (contracts/events/wallet/wallet.prepaid.credited.v2.schema.json) ; la v1 est inchangée.
 //
+// Activité et poste d'une transaction (ADR-065) : chaque transaction du grand livre est classée par
+// la base, à l'écriture, d'après sa sorte, son appelant, son objet et son titulaire. Rien n'est
+// modifié dans le grand livre : mêmes comptes, mêmes écritures, mêmes soldes.
+// - activité : "cleaning" (Nettoyage), "recovery" (Recouvrement) ou "wallet" (ce qui n'appartient à
+//   aucun métier : recharges, retraits, crédits saisis par la finance) ;
+// - poste, liste fermée :
+//   cleaning : "visit_fee" (frais de visite), "session" (séance payée par un particulier),
+//     "organization_invoice" (facture payée par une entreprise), "customer_invoice" (facture payée
+//     par un particulier), "credit" (avoir, geste commercial, crédit de réclamation, remboursement :
+//     en moins) ;
+//   recovery : "commission_invoiced" (commission facturée), "case_fee" (frais de dossier),
+//     "study_fee" (forfait d'étude), "credit" (remboursement de frais ou de commission : en moins),
+//     "provision" (provision du créancier : argent de tiers), "collection" (encaissement pour un
+//     créancier), "payout" (reversement au créancier) ;
+//   wallet : "top_up" (recharge), "withdrawal" (retrait), "manual_credit" (crédit saisi par la
+//     finance), "other" (cas que la règle ne connaît pas : classé, jamais refusé, et signalé).
+// - poste de produit "commission_deducted" (recovery) : commission retenue à l'encaissement. C'est la
+//   ligne "ksp:commission" d'un encaissement (poste "collection") : le poste d'une ligne de produit,
+//   jamais celui d'une transaction.
+// Produits de KSP : lignes des comptes "ksp:service_revenue" et "ksp:commission". Argent de tiers
+// (jamais un produit) : portefeuilles prépayés, fonds dus aux créanciers, provisions du recouvrement,
+// reversements et retraits en cours.
+//
 // L'utilisateur connecté n'est jamais dans les messages : la gateway le transmet dans les
 // métadonnées gRPC. Dates ISO 8601 en UTC (chaîne vide = absente).
 //
@@ -90,7 +117,9 @@ import "ksp/common/v1/money.proto";
 //   WALLET_APPROVAL_BY_PROCESSOR         PERMISSION_DENIED   validation d'un retrait par la personne qui l'a traité
 //   WALLET_CREDIT_REQUEST_NOT_PENDING    FAILED_PRECONDITION demande de crédit déjà validée ou rejetée
 //   AUTH_REQUIRED                        UNAUTHENTICATED
-//   AUTH_FORBIDDEN                       PERMISSION_DENIED   rôle du back-office manquant ; membre lecteur (org_viewer)
+//   AUTH_FORBIDDEN                       PERMISSION_DENIED   rôle du back-office manquant ; membre lecteur (org_viewer) ;
+//                                                            WalletFinanceService : permission manquante
+//                                                            (details.permission)
 //   AUTH_MFA_REQUIRED                    PERMISSION_DENIED   double authentification absente
 
 // Opérations des services métier (recovery), jeton de service obligatoire.
@@ -178,6 +207,33 @@ service WalletAdminService {
   // Refus motivé d'une demande "requested" ou "awaiting_approval" : le montant retenu est rendu au
   // portefeuille ("rejected").
   rpc RejectWithdrawal(RejectWithdrawalRequest) returns (RejectWithdrawalResponse);
+}
+
+// Lecture de la finance (ADR-065), gateway seulement. Droits par permission du jeton, revérifiés ici :
+// - "wallet.platform_wallet.read" : portefeuille de la plateforme et son relevé ;
+// - "wallet.transactions.read" : toutes les transactions, de toutes les activités ;
+// - "wallet.transactions.read_cleaning", "wallet.transactions.read_recovery" : les transactions d'UNE
+//   activité. Qui n'a que celles-ci ne reçoit que ses activités : le filtre est forcé par le service,
+//   jamais laissé au client (autre activité demandée : AUTH_FORBIDDEN ; transaction d'une autre
+//   activité : WALLET_TRANSACTION_NOT_FOUND) ;
+// - "wallet.transactions.export" : export CSV, dans la limite des activités lisibles.
+// Double authentification faite pendant la session (12 heures au plus). Lectures seules : aucune
+// écriture, aucun solde modifié.
+service WalletFinanceService {
+  // Ce que KSP a gagné, par activité et par poste, sur une période et depuis l'origine ; à part,
+  // l'argent qui n'est pas à KSP. Les totaux se recoupent avec les soldes des comptes internes.
+  rpc GetPlatformWallet(GetPlatformWalletRequest) returns (GetPlatformWalletResponse);
+  // Lignes des comptes de produit de KSP, les plus récentes d'abord.
+  rpc ListPlatformWalletStatement(ListPlatformWalletStatementRequest)
+      returns (ListPlatformWalletStatementResponse);
+  // Toutes les transactions du grand livre, les plus récentes d'abord.
+  rpc ListTransactions(ListTransactionsRequest) returns (ListTransactionsResponse);
+  // Une transaction, avec ses écritures (comptes débités et crédités), son auteur et son objet.
+  rpc GetTransaction(GetTransactionRequest) returns (GetTransactionResponse);
+  // Export CSV des transactions d'une période de 93 jours au plus (mêmes filtres et même ordre que
+  // ListTransactions), rendu par morceaux : l'appelant rappelle avec next_cursor jusqu'à ce qu'il
+  // soit vide et met les morceaux bout à bout.
+  rpc ExportTransactions(ExportTransactionsRequest) returns (ExportTransactionsResponse);
 }
 
 message Page {
@@ -788,4 +844,210 @@ message RejectWithdrawalRequest {
 message RejectWithdrawalResponse {
   Withdrawal withdrawal = 1;
   PrepaidWallet wallet = 2;
+}
+
+// --- Lecture de la finance (ADR-065) ---------------------------------------------------------------
+
+message GetPlatformWalletRequest {
+  // Période des gains : début inclus, fin exclue (ISO 8601). Vides : du premier jour du mois en
+  // cours (heure de Porto-Novo) à maintenant. La fin ne précède jamais le début.
+  string from = 1;
+  string to = 2;
+}
+
+// Un poste de produit d'une activité.
+message PlatformWalletCategory {
+  // Poste (voir l'en-tête) ; "commission_deducted" pour les commissions retenues à l'encaissement.
+  string category = 1;
+  // Gain sur la période, signé : négatif pour un poste en moins (avoirs, remboursements).
+  ksp.common.v1.Money amount = 2;
+  // Gain depuis l'origine, signé.
+  ksp.common.v1.Money total_amount = 3;
+  // Nombre de lignes de produit de la période.
+  int32 lines_count = 4;
+}
+
+// Ce qu'une activité a rapporté à KSP.
+message PlatformWalletActivity {
+  // "cleaning", "recovery" ou "wallet" (crédits saisis par la finance, cas non classés).
+  string activity = 1;
+  // Somme des postes, sur la période puis depuis l'origine.
+  ksp.common.v1.Money amount = 2;
+  ksp.common.v1.Money total_amount = 3;
+  repeated PlatformWalletCategory categories = 4;
+}
+
+// Argent détenu par KSP qui ne lui appartient pas : jamais compté comme un gain.
+message ThirdPartyFunds {
+  // Soldes des portefeuilles prépayés des clients, et leur nombre.
+  ksp.common.v1.Money customer_wallets = 1;
+  int32 customer_wallets_count = 2;
+  // Fonds dus aux créanciers du Recouvrement (encaissements nets pas encore reversés), et leur nombre.
+  ksp.common.v1.Money owed_to_creditors = 3;
+  int32 creditors_count = 4;
+  // Provisions versées par les créanciers pour les frais de procédure ("ksp:recovery_provisions").
+  ksp.common.v1.Money recovery_provisions = 5;
+  // Reversements demandés, pas encore terminés ("ksp:payouts_in_transit").
+  ksp.common.v1.Money payouts_in_transit = 6;
+  // Retraits demandés, pas encore terminés ("ksp:prepaid_withdrawals_in_transit").
+  ksp.common.v1.Money withdrawals_in_transit = 7;
+  ksp.common.v1.Money total = 8;
+}
+
+message GetPlatformWalletResponse {
+  // Période retenue (début inclus, fin exclue).
+  string from = 1;
+  string to = 2;
+  // Gain de KSP sur la période, toutes activités.
+  ksp.common.v1.Money revenue = 3;
+  // Gain de KSP depuis l'origine : égal à la somme des soldes de revenue_accounts.
+  ksp.common.v1.Money total_revenue = 4;
+  // Par activité, puis par poste ; une activité ou un poste sans ligne n'y figure pas.
+  repeated PlatformWalletActivity activities = 5;
+  // Soldes des comptes de produit : "ksp:service_revenue" et "ksp:commission".
+  repeated AccountBalance revenue_accounts = 6;
+  ThirdPartyFunds third_party_funds = 7;
+  // Fonds détenus par KSP chez le prestataire de paiement ou en banque : "ksp:collections" plus
+  // "ksp:prepaid_funds".
+  ksp.common.v1.Money funds_held = 8;
+  // Contrôle : total_revenue égale la somme des soldes des comptes de produit, et funds_held égale
+  // total_revenue plus third_party_funds.total. false : écart à signaler à la finance.
+  bool balanced = 9;
+}
+
+message ListPlatformWalletStatementRequest {
+  Page page = 1;
+  // Filtres facultatifs : activité, poste (dont "commission_deducted"), période (début inclus, fin
+  // exclue).
+  string activity = 2;
+  string category = 3;
+  string from = 4;
+  string to = 5;
+}
+
+// Une ligne d'un compte de produit de KSP.
+message PlatformWalletLine {
+  // Identifiant de la ligne (curseur).
+  string entry_id = 1;
+  string transaction_id = 2;
+  // "ksp:service_revenue" ou "ksp:commission".
+  string account = 3;
+  string activity = 4;
+  // Poste de la ligne : celui de la transaction, ou "commission_deducted" sur "ksp:commission".
+  string category = 5;
+  // Sorte de la transaction (LedgerTransaction.kind).
+  string kind = 6;
+  // Signé : positif quand KSP gagne, négatif quand un produit est rendu.
+  ksp.common.v1.Money amount = 7;
+  // Solde du compte de produit après cette ligne.
+  ksp.common.v1.Money balance_after = 8;
+  Holder holder = 9;
+  // Objet payé, absent sinon.
+  ObjectReference object = 10;
+  string description = 11;
+  string created_at = 12;
+}
+
+message ListPlatformWalletStatementResponse {
+  repeated PlatformWalletLine lines = 1;
+  string next_cursor = 2;
+}
+
+// Filtres des transactions, tous facultatifs et cumulés.
+message TransactionFilter {
+  // "cleaning", "recovery" ou "wallet".
+  string activity = 1;
+  // Poste de la transaction ; "commission_deducted" : encaissements (et leurs annulations) qui
+  // portent une commission.
+  string category = 2;
+  // Sorte (LedgerTransaction.kind).
+  string kind = 3;
+  // Période : début inclus, fin exclue (ISO 8601).
+  string from = 4;
+  string to = 5;
+  // Titulaire : type et identifiant ensemble.
+  Holder holder = 6;
+  // Objet payé : type et identifiant ensemble.
+  string object_type = 7;
+  string object_id = 8;
+  // Service qui a écrit la transaction : "cleaning", "billing", "recovery" ou "wallet".
+  string caller = 9;
+}
+
+message ListTransactionsRequest {
+  Page page = 1;
+  TransactionFilter filter = 2;
+}
+
+// Une transaction du grand livre, vue par la finance.
+message FinanceTransaction {
+  string id = 1;
+  string created_at = 2;
+  // Sorte (LedgerTransaction.kind).
+  string kind = 3;
+  string activity = 4;
+  string category = 5;
+  // Montant pour le titulaire (LedgerTransaction.amount), toujours positif.
+  ksp.common.v1.Money amount = 6;
+  // Encaissement et son annulation : brut, commission, taux ; absents sinon.
+  ksp.common.v1.Money gross_amount = 7;
+  ksp.common.v1.Money commission = 8;
+  int32 commission_rate_bps = 9;
+  // Effet sur les produits de KSP, signé : prix d'une séance, commission d'un encaissement, avoir en
+  // moins ; nul pour l'argent de tiers (recharge, retrait, provision, reversement).
+  ksp.common.v1.Money platform_revenue = 10;
+  Holder holder = 11;
+  // Objet payé, absent sinon.
+  ObjectReference object = 12;
+  // Libellé du relevé.
+  string description = 13;
+  // Service qui a écrit la transaction.
+  string caller = 14;
+  // Référence d'idempotence de l'appelant.
+  string reference = 15;
+  // Transaction annulée ou remboursée par celle-ci, vide sinon.
+  string reverses_transaction_id = 16;
+  // Auteur : client qui paie ou recharge, membre de la finance qui crédite ; vide sinon.
+  string actor_id = 17;
+  // Reversement wallet concerné, vide sinon.
+  string payout_id = 18;
+  // Détail seulement (GetTransaction) : écritures équilibrées, comptes débités et crédités.
+  repeated LedgerEntry entries = 19;
+  // Détail seulement : transaction qui annule ou rembourse celle-ci, vide sinon.
+  string reversed_by_transaction_id = 20;
+}
+
+message ListTransactionsResponse {
+  repeated FinanceTransaction transactions = 1;
+  string next_cursor = 2;
+}
+
+message GetTransactionRequest {
+  string transaction_id = 1;
+  // Facultatif : activité attendue (routes par activité). Une transaction d'une autre activité est
+  // rendue introuvable.
+  string activity = 2;
+}
+
+message GetTransactionResponse {
+  FinanceTransaction transaction = 1;
+}
+
+message ExportTransactionsRequest {
+  // Mêmes filtres que ListTransactions ; from et to obligatoires, 93 jours au plus.
+  TransactionFilter filter = 1;
+  // Suite de l'export : vide au premier appel, puis next_cursor de la réponse précédente.
+  string cursor = 2;
+}
+
+message ExportTransactionsResponse {
+  // Morceau du fichier CSV, en UTF-8 : séparateur point-virgule, fins de ligne CRLF, montants
+  // entiers en FCFA. Le premier morceau commence par la ligne d'en-tête ; colonnes stables :
+  // date;transaction;sorte;activite;poste;montant;brut;commission;produit_ksp;titulaire_type;
+  // titulaire;objet_type;objet;objet_part;appelant;reference;libelle;annule;auteur
+  string content = 1;
+  // Vide : export terminé.
+  string next_cursor = 2;
+  // Nombre de transactions de ce morceau.
+  int32 rows = 3;
 }
