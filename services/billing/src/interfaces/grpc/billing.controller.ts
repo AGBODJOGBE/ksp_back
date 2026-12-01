@@ -6,7 +6,7 @@ import { BILLING_USE_CASES, type BillingUseCases } from '../../application/use-c
 import { presentInvoice, presentSettings } from './presenters';
 // Lot F : avoirs.
 import { MONTHLY_USE_CASES, type MonthlyBillingUseCases } from '../../application/monthly/use-cases';
-import { parseLines, presentCreditNoteResult } from './monthly-presenters';
+import { parseLines, presentCreditNote, presentCreditNoteResult } from './monthly-presenters';
 // Recouvrement (ADR-064) : factures de commission et reçus des frais.
 import {
   RECOVERY_BILLING_USE_CASES,
@@ -196,8 +196,16 @@ export class BillingAdminGrpcController implements billingV1.BillingAdminService
     return presentCreditNoteResult(result);
   }
 
-  listCreditNotes(): Promise<billingV1.ListCreditNotesResponse> {
-    return notImplemented('ListCreditNotes');
+  async listCreditNotes(
+    request: billingV1.ListCreditNotesRequest,
+  ): Promise<billingV1.ListCreditNotesResponse> {
+    const page = await this.monthly.listCreditNotes.execute({
+      page: parsePage(request.page),
+      invoiceId: request.invoiceId,
+      customerId: request.customerId,
+      organizationId: request.organizationId,
+    });
+    return { creditNotes: page.items.map(presentCreditNote), nextCursor: page.nextCursor ?? '' };
   }
 
   // Recouvrement (ADR-064).

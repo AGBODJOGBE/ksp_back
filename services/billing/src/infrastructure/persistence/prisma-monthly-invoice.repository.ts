@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { type MonthlyInvoiceRepository } from '../../application/monthly/ports';
-import { type OutboxMessage } from '../../application/ports';
+import { type CreditNoteFilter, type MonthlyInvoiceRepository } from '../../application/monthly/ports';
+import { type OutboxMessage, type PageRequest, type PageResult } from '../../application/ports';
 import { type CreditNote, creditNoteYear, formatCreditNoteNumber } from '../../domain/credit-note';
 import { formatInvoiceNumber, type Invoice, invoiceYear } from '../../domain/invoice';
 import { type BillableSession, type BillingMonth } from '../../domain/monthly-invoice';
@@ -222,6 +222,23 @@ export class PrismaMonthlyInvoiceRepository implements MonthlyInvoiceRepository 
       orderBy: { id: 'asc' },
     });
     return rows.map(toCreditNote);
+  }
+
+  /** Les plus récents d'abord : identifiants UUID v7, triables par date de création. */
+  async searchCreditNotes(filter: CreditNoteFilter, page: PageRequest): Promise<PageResult<CreditNote>> {
+    const rows = await this.prisma.creditNote.findMany({
+      where: {
+        ...(filter.invoiceId ? { invoiceId: filter.invoiceId } : {}),
+        ...(filter.customerId ? { customerId: filter.customerId } : {}),
+        ...(filter.organizationId ? { organizationId: filter.organizationId } : {}),
+        ...(page.cursor ? { id: { lt: page.cursor } } : {}),
+      },
+      include: { invoice: { select: { number: true } } },
+      orderBy: { id: 'desc' },
+      take: page.limit + 1,
+    });
+    const items = rows.slice(0, page.limit).map(toCreditNote);
+    return { items, nextCursor: rows.length > page.limit ? items.at(-1)!.id : null };
   }
 
   async saveCreditNote(

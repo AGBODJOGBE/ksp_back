@@ -140,4 +140,14 @@ export const BILLING_ROUTES = [
     rateLimit: 'authenticated',
     requiresKnownClient: false,
   },
+  // --- Finance (ADR-065) : avoirs émis, lecture seule (R-PE-07) ------------------------------
+  {
+    operationId: 'listCreditNotes',
+    method: 'GET',
+    path: '/api/v1/admin/billing/credit-notes',
+    grpc: `${ADMIN}/ListCreditNotes`,
+    access: { level: 'authenticated', anyRole: FINANCE, recentMfaSeconds: BACKOFFICE_MFA_SECONDS },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+  },
 ] as const satisfies readonly RouteDefinition[];

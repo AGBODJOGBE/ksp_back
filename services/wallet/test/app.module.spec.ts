@@ -8,11 +8,13 @@ import {
   WalletAdminGrpcController,
   WalletGrpcController,
 } from '../src/interfaces/grpc/wallet.controllers';
+import { WalletFinanceGrpcController } from '../src/interfaces/grpc/wallet-finance.controller';
 
 describe('appelants des contrôleurs gRPC (ADR-048)', () => {
   it('espace du titulaire et back-office : gateway seulement ; méthodes internes vérifiées par le cas d’usage', () => {
     expect(allowedCallersOf(WalletAccountGrpcController)).toEqual(['gateway']);
     expect(allowedCallersOf(WalletAdminGrpcController)).toEqual(['gateway']);
+    expect(allowedCallersOf(WalletFinanceGrpcController)).toEqual(['gateway']);
     expect(allowedCallersOf(WalletGrpcController)).toBeUndefined();
     expect(allowedCallersOf(ObligationGrpcController)).toBeUndefined();
   });
@@ -29,11 +31,16 @@ const BASE = {
 
 describe('AppModule', () => {
   it('assemble toutes les dépendances du service', async () => {
-    const config = loadConfig(configSchema, { ...BASE, WALLET_PAYOUT_SUBMIT_INTERVAL_MS: '0' });
+    const config = loadConfig(configSchema, {
+      ...BASE,
+      WALLET_PAYOUT_SUBMIT_INTERVAL_MS: '0',
+      WALLET_CATALOG_REGISTRATION_RETRY_MS: '0',
+    });
     const moduleRef = await Test.createTestingModule({ imports: [AppModule.forRoot(config)] }).compile();
     expect(moduleRef.get(WalletGrpcController)).toBeDefined();
     expect(moduleRef.get(WalletAccountGrpcController)).toBeDefined();
     expect(moduleRef.get(WalletAdminGrpcController)).toBeDefined();
+    expect(moduleRef.get(WalletFinanceGrpcController)).toBeDefined();
     await moduleRef.close();
   });
 });
@@ -68,6 +75,7 @@ describe('configuration de wallet', () => {
         PAYMENT_GRPC_URL: 'dns:///payment-headless:50055',
         CLEANING_GRPC_URL: 'dns:///cleaning-headless:50053',
         BILLING_GRPC_URL: 'dns:///billing-headless:50054',
+        IDENTITY_GRPC_URL: 'dns:///identity-headless:50051',
         ...(secret ? { WALLET_PHONE_HASH_SECRET: secret } : {}),
       });
     expect(production()).toThrow(/WALLET_PHONE_HASH_SECRET/);
