@@ -11,3 +11,8 @@ onlyBuiltDependencies:
   - unrs-resolver
   - prisma
   - protobufjs
+
+# Failles corrigées dans des dépendances indirectes (pnpm audit de la CI).
+overrides:
+  # GHSA-ghv9-86vm-4v8m : injection de commande sous Windows, versions 7.0.x.
+  'cross-spawn@>=7.0.0 <7.1.0': 7.1.2

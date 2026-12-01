@@ -52,10 +52,5 @@
   "lint-staged": {
     "*.{ts,js,mjs,json,md,yml,yaml}": "prettier --write",
     "*.ts": "eslint --fix"
-  },
-  "pnpm": {
-    "overrides": {
-      "cross-spawn@>=7.0.0 <7.1.0": "7.1.2"
-    }
   }
 }
