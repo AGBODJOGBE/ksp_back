@@ -29,7 +29,7 @@ describe('IdentityPermissionCatalog (identity.RegisterCatalog, R-RB-01)', () => 
       rolesCreated: 0,
     });
     const [request] = requests;
-    expect(request).toMatchObject({ service: 'cleaning', catalogVersion: 1 });
+    expect(request).toMatchObject({ service: 'cleaning', catalogVersion: 2 });
     expect(request!.permissions).toHaveLength(16);
     expect(request!.permissions[0]).toEqual({
       code: 'cleaning.catalog.read',
