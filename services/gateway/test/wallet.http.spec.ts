@@ -13,6 +13,7 @@ import {
   CREDIT_REQUEST_ID,
   HOLDER_ID,
   protoCreditRequest,
+  protoStatement,
   startWalletStub,
   type WalletServer,
 } from './support/wallet-stub';
@@ -177,6 +178,27 @@ describe('gateway → liens de paiement, reversements, portefeuille', () => {
       });
     });
 
+    it('relevé : transactionKind donne la sorte complète, y compris crédits de service et retraits', async () => {
+      const line = protoStatement.lines[0]!;
+      const kinds = ['service_credit', 'withdrawal_hold', 'withdrawal_release', 'collection'];
+      wallet.stub.on('listMyStatement', async () => ({
+        statement: {
+          lines: kinds.map((kind, index) => ({
+            ...line,
+            transactionId: `${line.transactionId.slice(0, -1)}${index}`,
+            kind,
+          })),
+          nextCursor: '',
+        },
+      }));
+      const res = await http()
+        .get('/api/v1/wallet/me/statement')
+        .set('Origin', ORIGINS.web)
+        .set('Authorization', `Bearer ${customer}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.map((row: { transactionKind: string }) => row.transactionKind)).toEqual(kinds);
+    });
+
     it('back-office : titulaire validé avant l’appel ; réservé à la finance', async () => {
       const ok = await backoffice(
         http().get(`/api/v1/admin/wallet/holders/organization/${HOLDER_ID}`),
@@ -201,6 +223,8 @@ describe('gateway → liens de paiement, reversements, portefeuille', () => {
         'ksp:payouts_in_transit',
       ]);
       expect(res.body.recoveryProvisions).toEqual({ amount: 7000, currency: 'XOF' });
+      // Retraits en cours (R-WL-04) : même règle, dans leur propre champ.
+      expect(res.body.withdrawalsInTransit).toEqual({ amount: 15000, currency: 'XOF' });
       // wallet d'avant les provisions : champ omis.
       wallet.stub.on('getLedgerOverview', async () => ({
         internalAccounts: [{ account: 'ksp:collections', balance: { amount: 100, currency: 'XOF' } }],
@@ -211,6 +235,7 @@ describe('gateway → liens de paiement, reversements, portefeuille', () => {
       }));
       const before = await backoffice(http().get('/api/v1/admin/wallet/overview'), finance);
       expect(before.body).not.toHaveProperty('recoveryProvisions');
+      expect(before.body).not.toHaveProperty('withdrawalsInTransit');
     });
     it('portefeuille prépayé (ADR-046) : solde, limites de recharge, relevé filtré', async () => {
       const auth = (req: request.Test) =>

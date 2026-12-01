@@ -124,6 +124,27 @@ organisation validée (`business`, avec `organization_name`), voir ci-dessous.
   numéro complet. Rôles `cleaning_admin`, `super_admin`, double authentification revérifiée.
 - `GetUsersByIds` sert aussi cleaning (noms affichés au back-office), sans téléphone ni e-mail.
 
+## Fiche client du back-office
+
+- `CustomerAdminService` (réservé à la gateway) : `SearchCustomers` (personnes par nom ou numéro
+  complet, organisations par IFU ou raison sociale), `GetCustomer` (identité, e-mail et son état,
+  suspension, suppression demandée, organisations et rôle), `GetCustomerOrganization` (informations
+  légales, état, membres et rôles). Identity ne rend que ce qu'il possède : les blocs d'activité de
+  la fiche sont lus par la gateway dans chaque service.
+- Un client est un compte sans rôle actif du back-office : le personnel est introuvable ici (il se
+  lit par `AccountAdminService`) ; un agent de terrain ou un partenaire reste un client.
+- **Catalogue d'identity** : identity déclare ses propres permissions au démarrage, par le même
+  enregistrement que les autres services (`RegisterCatalog`, service `identity`, version 1 ;
+  `IDENTITY_CATALOG_RETRY_MS`, 0 pour le désactiver) : `identity.customer.read` (les trois lectures,
+  coordonnées masquées), `identity.customer.read_contact` (téléphone et e-mail complets) et les
+  droits des blocs de la fiche, contrôlés par la gateway (`identity.customer.read_wallet`,
+  `_cleaning`, `_recovery`, `_billing`). Rôles par défaut : `finance_officer` reçoit tout,
+  `cleaning_admin` la lecture et le bloc Nettoyage, `recovery_admin` la lecture et le bloc
+  Recouvrement ; un rôle déjà modifié au back-office n'est pas complété (R-RB-02).
+- **Trace des lectures** : chaque fiche lue avec les coordonnées complètes écrit une ligne dans
+  `audit_log` (action `customer.file_read`, entité `customer_file`, auteur, identifiant du client,
+  date), sans donnée personnelle. La recherche n'est pas tracée.
+
 ## Compte d'un numéro pour un service (CDC Nettoyage v2, R-AG-02)
 
 `IdentityService.FindUserByPhone` et `EnsureUserByPhone` servent cleaning, quand l'admin du Nettoyage
@@ -163,7 +184,7 @@ service → `IDENTITY_CALLER_FORBIDDEN`.
 
 - **Essais des codes** (téléphone, e-mail, double authentification) : l'essai est pris en base, de façon atomique, avant de comparer le code ; des essais simultanés ne dépassent jamais le plafond.
 - **Renouvellement entre onglets** : le successeur d'un jeton de renouvellement est dérivé de lui (HMAC, clé `OTP_HMAC_SECRET`) ; pendant `REFRESH_TOKEN_REUSE_GRACE_SECONDS` (10 s), l'ancien jeton rend le même successeur tant qu'il n'a pas servi. Au-delà, la réutilisation révoque la session (vol).
-- **Appelants** : `AuthService`, `AccountService`, `AccountAdminService`, `OrganizationService` et `OrganizationAdminService` n'acceptent que la gateway (`@AllowedCallers('gateway')`) ; `IdentityService` reste ouvert aux services.
+- **Appelants** : `AuthService`, `AccountService`, `AccountAdminService`, `CustomerAdminService`, `OrganizationService` et `OrganizationAdminService` n'acceptent que la gateway (`@AllowedCallers('gateway')`) ; `IdentityService` reste ouvert aux services.
 - **Administrateur de métier** : la fiche d'un compte hors de son équipe est introuvable ; écritures (rôles, suspension, réinitialisation) avec une double authentification de moins de 10 minutes.
 - **Réinitialisation de la double authentification** : `identity.user.mfa_reset` prévient le titulaire ; reconfiguration ouverte `MFA_RESET_ENROLLMENT_SECONDS` (1 heure), puis `IDENTITY_MFA_ENROLLMENT_EXPIRED`.
 - **Production** : `OTP_HMAC_SECRET` et `IDENTITY_MFA_ENCRYPTION_KEY` du `.env.example` refusés ; le portefeuille (`wallet`) est interrogé avant une suppression de compte.

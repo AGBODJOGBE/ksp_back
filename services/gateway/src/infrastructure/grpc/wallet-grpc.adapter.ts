@@ -22,6 +22,10 @@ const xof = (value: moneyV1.Money | undefined) => ({
 const page = (value: Page): walletV1.Page => ({ limit: value.limit ?? 0, cursor: value.cursor ?? '' });
 /** Compte interne des provisions du recouvrement (ADR-060, point 10). */
 const RECOVERY_PROVISIONS = 'ksp:recovery_provisions';
+/** Compte interne des retraits demandés, pas encore terminés (R-WL-04). */
+const WITHDRAWALS_IN_TRANSIT = 'ksp:prepaid_withdrawals_in_transit';
+/** Comptes rendus dans leur propre champ : l'énumération publiée de `internalAccounts` ne change pas. */
+const OUTSIDE_INTERNAL_ACCOUNTS = [RECOVERY_PROVISIONS, WITHDRAWALS_IN_TRANSIT];
 
 /** Portefeuille prépayé (ADR-046) : solde dépensable, jamais négatif. */
 /** Demande de crédit manuel soumise à double validation (ADR-048). */
@@ -133,6 +137,9 @@ export function presentStatement(value: walletV1.StatementPage | undefined) {
       return {
         transactionId: line.transactionId,
         kind: line.kind,
+        // Sorte complète, liste fermée à jour (crédits de service, retraits) : `kind` garde son
+        // énumération publiée, qu'on ne peut plus étendre sans rupture.
+        transactionKind: line.kind,
         direction: line.direction,
         amount: xof(line.amount),
         balanceAfter: xof(line.balanceAfter),
@@ -355,9 +362,11 @@ export class WalletGrpcAdapter implements WalletApi {
   async getLedgerOverview(): Promise<Json> {
     const res = await this.read('getLedgerOverview', (m) => this.clients.admin.getLedgerOverview({}, m));
     const provisions = res.internalAccounts.find((account) => account.account === RECOVERY_PROVISIONS);
+    // Retraits en cours (R-WL-04) : même règle, rendus dans `withdrawalsInTransit`.
+    const withdrawals = res.internalAccounts.find((account) => account.account === WITHDRAWALS_IN_TRANSIT);
     return {
       internalAccounts: res.internalAccounts
-        .filter((account) => account.account !== RECOVERY_PROVISIONS)
+        .filter((account) => !OUTSIDE_INTERNAL_ACCOUNTS.includes(account.account))
         .map((account) => ({
           account: account.account,
           balance: xof(account.balance),
@@ -367,6 +376,7 @@ export class WalletGrpcAdapter implements WalletApi {
       owedToCustomers: xof(res.owedToCustomers),
       customersCount: res.customersCount,
       ...(provisions ? { recoveryProvisions: xof(provisions.balance) } : {}),
+      ...(withdrawals ? { withdrawalsInTransit: xof(withdrawals.balance) } : {}),
     };
   }
 

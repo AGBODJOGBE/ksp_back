@@ -2,6 +2,7 @@ import { allowedCallersOf } from '@ksp/platform';
 import { AccountAdminGrpcController } from './account-admin.controller';
 import { AccountGrpcController } from './account.controller';
 import { AuthGrpcController } from './auth.controller';
+import { CustomerAdminGrpcController } from './customer-admin.controller';
 import { IdentityGrpcController } from './identity.controller';
 import { OrganizationAdminGrpcController, OrganizationGrpcController } from './organization.controllers';
 
@@ -13,6 +14,7 @@ describe('appelants des contrôleurs identity', () => {
     AccountAdminGrpcController,
     OrganizationGrpcController,
     OrganizationAdminGrpcController,
+    CustomerAdminGrpcController,
   ])('%p : gateway seule', (controller) => {
     expect(allowedCallersOf(controller)).toEqual(['gateway']);
   });

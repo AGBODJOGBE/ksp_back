@@ -6,8 +6,8 @@ import {
   reminderAt,
   sessionsToInvoice,
 } from '../../domain/monthly-invoice';
-import { type MonthlyInvoiceRepository, type WalletCredits } from '../monthly/ports';
-import { type OutboxMessage } from '../ports';
+import { type CreditNoteFilter, type MonthlyInvoiceRepository, type WalletCredits } from '../monthly/ports';
+import { type OutboxMessage, type PageRequest } from '../ports';
 import { type InMemoryInvoices, type Recorder, type TestWorld, testWorld } from './fakes';
 
 /** Doublure en mémoire du dépôt du lot F, qui partage les factures de `InMemoryInvoices`. */
@@ -131,6 +131,20 @@ export class InMemoryMonthly implements MonthlyInvoiceRepository {
 
   async listCreditNotes(invoiceId: string) {
     return this.creditNotes.filter((n) => n.invoiceId === invoiceId);
+  }
+
+  async searchCreditNotes(filter: CreditNoteFilter, page: PageRequest) {
+    const rows = this.creditNotes
+      .filter(
+        (n) =>
+          (!filter.invoiceId || n.invoiceId === filter.invoiceId) &&
+          (!filter.customerId || n.customerId === filter.customerId) &&
+          (!filter.organizationId || n.organizationId === filter.organizationId) &&
+          (!page.cursor || n.id < page.cursor),
+      )
+      .sort((a, b) => (a.id < b.id ? 1 : -1));
+    const items = rows.slice(0, page.limit);
+    return { items, nextCursor: rows.length > page.limit ? items.at(-1)!.id : null };
   }
 
   async saveCreditNote(

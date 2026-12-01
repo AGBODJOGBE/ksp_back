@@ -72,6 +72,8 @@ tags:
     description: Recherche d'un compte KSP par numéro (ADR-029) ; administration des comptes et des rôles (ADR-043)
   - name: Rôles et permissions (back-office)
     description: Rôles dynamiques du super administrateur, permissions déclarées par les services (CDC Nettoyage v2, R-RB-01 à 06)
+  - name: Fiche client (back-office)
+    description: Recherche d'un client et fiche complète, identité puis un bloc par activité jusqu'au portefeuille, lue dans chaque service au moment de l'appel
   - name: Clés publiques
     description: Vérification des jetons d'accès (UC-ID-22)
   - name: Nettoyage
@@ -100,6 +102,8 @@ tags:
     description: Solde, relevé et reversements des fonds que KSP détient pour le titulaire connecté (ADR-042)
   - name: Portefeuille (back-office)
     description: Portefeuilles des titulaires et vue d'ensemble du grand livre (ADR-042)
+  - name: Finance (back-office)
+    description: Portefeuille de la plateforme (ce que chaque activité a rapporté à KSP) et historique de toutes les transactions (ADR-065)
   - name: Fichiers
     description: Envoi et lecture des pièces jointes du compte connecté, directement dans le stockage par adresses présignées (ADR-038)
   - name: Documents
@@ -3078,6 +3082,492 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  # Fiche client (back-office) : recherche, fiche d'une personne, fiche d'une organisation.
+  /api/v1/admin/customers/search:
+    post:
+      tags: [Fiche client (back-office)]
+      operationId: searchCustomers
+      summary: Rechercher un client
+      description: |
+        Clients de KSP : personnes (`kind = person`, par défaut) ou organisations (`kind = organization`).
+        Personnes : numéro E.164 complet (ce compte), sinon nom (2 lettres au moins, chaque mot dans le prénom
+        ou le nom). Organisations : IFU (13 chiffres, espaces ignorés) ou raison sociale (2 caractères au
+        moins). Les plus récents d'abord. Un client est un compte sans rôle actif du back-office : le
+        personnel n'apparaît pas ici (voir `searchAccounts`) ; un compte supprimé n'apparaît jamais.
+
+        La recherche voyage dans le corps, jamais dans l'adresse (journalisée), comme `searchAccounts`.
+        Numéro complet (`phone`) seulement avec la permission `identity.customer.read_contact` ; masqué
+        (`phoneMasked`) pour les autres.
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED`, `IDENTITY_ACCOUNT_ADMIN_INVALID` (400, `details.field = query`).
+
+        Permission : `identity.customer.read` (seule condition d'accès, R-RB-02). Rôles par défaut qui la portent : `finance_officer`, `cleaning_admin`, `recovery_admin`, `super_admin` ; double authentification faite pendant la session (12 heures au plus).
+      x-ksp-grpc: ksp.identity.v1.CustomerAdminService/SearchCustomers
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: account_lookup
+      x-ksp-permission: identity.customer.read
+      x-ksp-default-roles:
+        - finance_officer
+        - cleaning_admin
+        - recovery_admin
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchCustomersRequest'
+            examples:
+              personne:
+                value:
+                  query: Dossou
+                  limit: 20
+              organisation:
+                value:
+                  query: '3201912345678'
+                  kind: organization
+      responses:
+        '200':
+          description: Clients trouvés
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerSearchResult'
+              example:
+                data:
+                  - kind: person
+                    id: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002
+                    name: Awa Dossou
+                    phone: '+2290197000045'
+                    phoneMasked: '+229********45'
+                    ifu: null
+                    status: active
+                    createdAt: '2026-10-19T12:00:00.000Z'
+                nextCursor: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /api/v1/admin/customers/{userId}:
+    get:
+      tags: [Fiche client (back-office)]
+      operationId: getCustomerFile
+      summary: Fiche d'une personne
+      description: |
+        Tout ce que KSP sait d'un client, lu dans chaque service au moment de l'appel (rien n'est recopié) :
+        son identité et ses organisations (`identity`), puis un bloc par activité, jamais de liste mélangée :
+        `wallet` (portefeuille), `cleaning` (Nettoyage), `recovery` (Recouvrement), `billing` (factures et
+        paiements). Les blocs d'activité portent sur le titulaire « personne » : filtres `customerId`,
+        `creditorId` et portefeuille `user` de ce compte.
+
+        Chaque bloc porte `status` :
+        - `ok` : `data` est rempli ;
+        - `unavailable` : le service du bloc est en panne ou trop lent ; la fiche est rendue quand même,
+          `data` est null ;
+        - `forbidden` : l'appelant n'a pas le droit de ce bloc ; `data` est null et `links` est vide.
+
+        Les blocs sont lus en parallèle, chacun avec son délai. `links` donne, pour « voir tout », les routes
+        des listes détaillées existantes, avec leur filtre.
+
+        Droit de chaque bloc (permissions déclarées par identity, R-RB-01 ; le service du bloc revérifie
+        ensuite ses propres droits, et son refus rend aussi `forbidden`. Pour le Nettoyage, cleaning exige
+        ses propres permissions de lecture, `cleaning.request.read`, `cleaning.program.read` et
+        `cleaning.claim.manage` ; chacune ouvre sa partie du bloc) :
+        - `identity` : `identity.customer.read` (la permission de la route) ;
+        - `wallet` : `identity.customer.read_wallet` ;
+        - `cleaning` : `identity.customer.read_cleaning` ;
+        - `recovery` : `identity.customer.read_recovery` ;
+        - `billing` : `identity.customer.read_billing`.
+
+        Rôles par défaut : `finance_officer` et `super_admin` portent le droit de tous les blocs ;
+        `cleaning_admin` l'identité et le bloc Nettoyage ; `recovery_admin` l'identité et le bloc Recouvrement.
+        Le bloc Nettoyage demande en plus les permissions de lecture de cleaning : son catalogue (version 1)
+        ne les livre pas à `finance_officer`, à qui le super administrateur les coche (R-RB-02).
+
+        Téléphone et e-mail complets (`phone`, `email`) seulement avec `identity.customer.read_contact`
+        (par défaut : `finance_officer`, `super_admin`) ; les autres lisent `phoneMasked` et `emailMasked`.
+        Une lecture avec les coordonnées complètes est tracée dans le journal d'audit d'identity (auteur,
+        client, date), sans donnée personnelle.
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED` (400), `IDENTITY_USER_NOT_FOUND` (404 : compte inconnu,
+        supprimé, ou compte du personnel), `IDENTITY_UNAVAILABLE` (503 : sans identity, pas de fiche).
+
+        Permission : `identity.customer.read` (seule condition d'accès, R-RB-02). Rôles par défaut qui la portent : `finance_officer`, `cleaning_admin`, `recovery_admin`, `super_admin` ; double authentification faite pendant la session (12 heures au plus).
+      x-ksp-grpc: ksp.identity.v1.CustomerAdminService/GetCustomer
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: identity.customer.read
+      x-ksp-default-roles:
+        - finance_officer
+        - cleaning_admin
+        - recovery_admin
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          description: Identifiant du compte KSP du client (UUID).
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Fiche du client
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerFile'
+              examples:
+                finance:
+                  summary: Finance — tous les blocs, coordonnées complètes
+                  value:
+                    kind: person
+                    identity:
+                      status: ok
+                      data:
+                        userId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002
+                        firstName: Awa
+                        lastName: Dossou
+                        phone: '+2290197000045'
+                        phoneMasked: '+229********45'
+                        email: awa.dossou@exemple.bj
+                        emailMasked: a***@exemple.bj
+                        emailVerified: true
+                        status: active
+                        createdAt: '2026-10-19T12:00:00.000Z'
+                        suspendedAt: null
+                        suspensionReason: null
+                        deletionRequestedAt: null
+                        deletionScheduledFor: null
+                        organizations:
+                          - organizationId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01
+                            legalName: SARL Bénin Propre
+                            status: active
+                            role: org_admin
+                            joinedAt: '2026-10-27T10:00:00.000Z'
+                      links:
+                        - name: organization
+                          path: /api/v1/admin/customers/organizations/0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01
+                          query: {}
+                    wallet:
+                      status: ok
+                      data:
+                        prepaidBalance: { amount: 25000, currency: XOF }
+                        owedBalance: { amount: 0, currency: XOF }
+                        lastEntries: []
+                        pendingWithdrawals: []
+                        pendingPayouts: []
+                      links:
+                        - name: wallet
+                          path: /api/v1/admin/wallet/holders/user/0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002
+                          query: {}
+                        - name: statement
+                          path: /api/v1/admin/wallet/holders/user/0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002/statement
+                          query: {}
+                        - name: withdrawals
+                          path: /api/v1/admin/wallet/withdrawals
+                          query: { holderType: user, holderId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                        - name: payouts
+                          path: /api/v1/admin/wallet/payouts
+                          query: { holderType: user, holderId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                    cleaning:
+                      status: ok
+                      data:
+                        requests: { total: 3, latest: [] }
+                        activePrograms: { total: 1, latest: [] }
+                        unpaidSessions:
+                          count: 2
+                          amountDue: { amount: 30000, currency: XOF }
+                          complete: true
+                        openClaims: { total: 0, latest: [] }
+                      links:
+                        - name: requests
+                          path: /api/v1/admin/cleaning/requests
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                        - name: programs
+                          path: /api/v1/admin/cleaning/programs
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                        - name: claims
+                          path: /api/v1/admin/cleaning/claims
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                    recovery:
+                      status: unavailable
+                      data: null
+                      links:
+                        - name: cases
+                          path: /api/v1/admin/recovery/cases
+                          query: { creditorId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                        - name: commissionInvoices
+                          path: /api/v1/admin/billing/commission-invoices
+                          query: { creditorId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                    billing:
+                      status: ok
+                      data:
+                        unpaidInvoices:
+                          count: 1
+                          amountDue: { amount: 15000, currency: XOF }
+                          complete: true
+                        latestInvoices: []
+                        latestPayments: []
+                      links:
+                        - name: invoices
+                          path: /api/v1/admin/billing/invoices
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                        - name: payments
+                          path: /api/v1/admin/payment/payments
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                adminNettoyage:
+                  summary: Administrateur du Nettoyage — identité masquée et bloc Nettoyage seulement
+                  value:
+                    kind: person
+                    identity:
+                      status: ok
+                      data:
+                        userId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002
+                        firstName: Awa
+                        lastName: Dossou
+                        phone: null
+                        phoneMasked: '+229********45'
+                        email: null
+                        emailMasked: a***@exemple.bj
+                        emailVerified: true
+                        status: active
+                        createdAt: '2026-10-19T12:00:00.000Z'
+                        suspendedAt: null
+                        suspensionReason: null
+                        deletionRequestedAt: null
+                        deletionScheduledFor: null
+                        organizations: []
+                      links: []
+                    wallet: { status: forbidden, data: null, links: [] }
+                    cleaning:
+                      status: ok
+                      data:
+                        requests: { total: 3, latest: [] }
+                        activePrograms: { total: 1, latest: [] }
+                        unpaidSessions: { count: 0, amountDue: null, complete: true }
+                        openClaims: { total: 0, latest: [] }
+                      links:
+                        - name: requests
+                          path: /api/v1/admin/cleaning/requests
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                        - name: programs
+                          path: /api/v1/admin/cleaning/programs
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                        - name: claims
+                          path: /api/v1/admin/cleaning/claims
+                          query: { customerId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002 }
+                    recovery: { status: forbidden, data: null, links: [] }
+                    billing: { status: forbidden, data: null, links: [] }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
+  /api/v1/admin/customers/organizations/{organizationId}:
+    get:
+      tags: [Fiche client (back-office)]
+      operationId: getCustomerOrganizationFile
+      summary: Fiche d'une organisation
+      description: |
+        Informations légales de l'organisation, son état, ses membres et leurs rôles (`organization`), puis les
+        mêmes blocs d'activité que la fiche d'une personne, pour le titulaire « organisation » : filtres
+        `organizationId`, `creditorId` et portefeuille `organization` de cette organisation. Mêmes règles :
+        `status` par bloc (`ok`, `unavailable`, `forbidden`), lecture en parallèle au moment de l'appel, `links`
+        vers les listes détaillées, droit de chaque bloc et coordonnées des membres (`phone` avec
+        `identity.customer.read_contact`, `phoneMasked` sinon ; lecture complète tracée).
+
+        `cleaning.data.unpaidSessions` est null : une organisation règle ses séances par facture mensuelle
+        (voir `billing.data.unpaidInvoices`).
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED` (400), `IDENTITY_ORGANIZATION_NOT_FOUND` (404),
+        `IDENTITY_UNAVAILABLE` (503 : sans identity, pas de fiche).
+
+        Permission : `identity.customer.read` (seule condition d'accès, R-RB-02). Rôles par défaut qui la portent : `finance_officer`, `cleaning_admin`, `recovery_admin`, `super_admin` ; double authentification faite pendant la session (12 heures au plus).
+      x-ksp-grpc: ksp.identity.v1.CustomerAdminService/GetCustomerOrganization
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: identity.customer.read
+      x-ksp-default-roles:
+        - finance_officer
+        - cleaning_admin
+        - recovery_admin
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: organizationId
+          in: path
+          required: true
+          description: Identifiant de l'organisation (UUID).
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Fiche de l'organisation
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerOrganizationFile'
+              example:
+                kind: organization
+                organization:
+                  status: ok
+                  data:
+                    organizationId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01
+                    legalName: SARL Bénin Propre
+                    address: Lot 1234, Haie Vive, Cotonou
+                    ifu: '3201912345678'
+                    rccm: null
+                    billingEmail: compta@beninpropre.bj
+                    status: active
+                    createdAt: '2026-10-27T10:00:00.000Z'
+                    createdBy: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002
+                    reviewedAt: '2026-10-27T11:00:00.000Z'
+                    rejectionReason: null
+                    suspendedAt: null
+                    suspensionReason: null
+                    members:
+                      - userId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002
+                        firstName: Awa
+                        lastName: Dossou
+                        phone: '+2290197000045'
+                        phoneMasked: '+229********45'
+                        role: org_admin
+                        joinedAt: '2026-10-27T10:00:00.000Z'
+                  links:
+                    - name: member
+                      path: /api/v1/admin/customers/0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002
+                      query: {}
+                wallet:
+                  status: ok
+                  data:
+                    prepaidBalance: { amount: 150000, currency: XOF }
+                    owedBalance: { amount: 420000, currency: XOF }
+                    lastEntries: []
+                    pendingWithdrawals: []
+                    pendingPayouts: []
+                  links:
+                    - name: wallet
+                      path: /api/v1/admin/wallet/holders/organization/0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01
+                      query: {}
+                    - name: statement
+                      path: /api/v1/admin/wallet/holders/organization/0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01/statement
+                      query: {}
+                    - name: withdrawals
+                      path: /api/v1/admin/wallet/withdrawals
+                      query: { holderType: organization, holderId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                    - name: payouts
+                      path: /api/v1/admin/wallet/payouts
+                      query: { holderType: organization, holderId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                cleaning:
+                  status: ok
+                  data:
+                    requests: { total: 2, latest: [] }
+                    activePrograms: { total: 1, latest: [] }
+                    unpaidSessions: null
+                    openClaims: { total: 0, latest: [] }
+                  links:
+                    - name: requests
+                      path: /api/v1/admin/cleaning/requests
+                      query: { organizationId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                    - name: programs
+                      path: /api/v1/admin/cleaning/programs
+                      query: { organizationId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                    - name: claims
+                      path: /api/v1/admin/cleaning/claims
+                      query: { organizationId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                recovery:
+                  status: ok
+                  data:
+                    cases:
+                      total: 4
+                      entrustedAmount: { amount: 2400000, currency: XOF }
+                      recoveredAmount: { amount: 420000, currency: XOF }
+                      complete: true
+                      latest: []
+                  links:
+                    - name: cases
+                      path: /api/v1/admin/recovery/cases
+                      query: { creditorId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                    - name: commissionInvoices
+                      path: /api/v1/admin/billing/commission-invoices
+                      query: { creditorId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                billing:
+                  status: ok
+                  data:
+                    unpaidInvoices:
+                      count: 0
+                      amountDue: { amount: 0, currency: XOF }
+                      complete: true
+                    latestInvoices: []
+                    latestPayments: []
+                  links:
+                    - name: invoices
+                      path: /api/v1/admin/billing/invoices
+                      query: { organizationId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+                    - name: payments
+                      path: /api/v1/admin/payment/payments
+                      query: { organizationId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a01 }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -9647,6 +10137,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -9786,6 +10277,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -10136,6 +10628,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -10961,6 +11454,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -13208,6 +13702,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -13312,6 +13807,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -13374,6 +13870,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -13467,6 +13964,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -14418,6 +14916,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -14508,6 +15007,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -14571,6 +15071,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -14646,6 +15147,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 600
@@ -14721,6 +15223,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 600
@@ -14786,6 +15289,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -17882,6 +18386,10 @@ paths:
         payés depuis un portefeuille), `owedToCustomers` (somme des portefeuilles). Invariant : recharges reçues =
         portefeuilles + services payés.
 
+        Retraits (R-WL-04) : `withdrawalsInTransit`, retraits demandés et pas encore terminés (compte interne
+        `ksp:prepaid_withdrawals_in_transit`, hors de `internalAccounts`). Invariant : recharges reçues =
+        portefeuilles + services payés + retraits en cours + provisions du recouvrement.
+
         Provisions du recouvrement (ADR-060, point 10) : `recoveryProvisions`, provisions versées par les créanciers
         depuis leur portefeuille pour les frais de procédure (compte interne `ksp:recovery_provisions`, hors de
         `internalAccounts`). Ce n'est pas un produit de KSP.
@@ -17910,6 +18418,584 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/finance/platform-wallet:
+    get:
+      tags:
+        - Finance (back-office)
+      operationId: getPlatformWallet
+      summary: Portefeuille de la plateforme
+      description: |
+        Ce que KSP a gagné, au total, par activité et par poste, sur une période (`from` inclus, `to` exclu ; par
+        défaut du premier jour du mois en cours, heure de Porto-Novo, à maintenant) et depuis l'origine
+        (`totalRevenue`). Exemple de lecture : « le Nettoyage a rapporté tant, dont frais de visite tant, séances
+        payées par les particuliers tant, factures payées par les entreprises tant ». Un poste en moins (avoirs,
+        gestes, remboursements) est négatif. Dans le Nettoyage il n'y a pas de commission : KSP gagne le prix des
+        séances et les frais de visite. Recouvrement : commissions retenues à l'encaissement, commissions facturées,
+        frais de dossier, forfaits d'étude. Activité `wallet` : crédits saisis par la finance (en moins) et cas que
+        la règle de classement ne connaît pas (`other`).
+
+        À part, l'argent qui n'est pas à KSP (`thirdPartyFunds`) : soldes prépayés des clients, fonds dus aux
+        créanciers, provisions du recouvrement, reversements et retraits en cours. Il n'est jamais compté comme un
+        gain.
+
+        Contrôle : `totalRevenue` égale la somme des soldes des comptes de produit (`revenueAccounts` :
+        `ksp:service_revenue` et `ksp:commission`), et `fundsHeld` égale `totalRevenue` plus `thirdPartyFunds.total` ;
+        `balanced` vaut `false` au moindre écart. Lecture seule : le circuit de l'argent ne change pas (ADR-065).
+
+        Permission : `wallet.platform_wallet.read` (seule condition d’accès). Rôles par défaut qui la portent : `finance_officer`, `super_admin` ;
+        double authentification faite pendant la session (12 heures au plus). Le service revérifie.
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED`, `WALLET_VALIDATION_FAILED` (400), `AUTH_FORBIDDEN` (403).
+      x-ksp-grpc: ksp.wallet.v1.WalletFinanceService/GetPlatformWallet
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: wallet.platform_wallet.read
+      x-ksp-default-roles:
+        - finance_officer
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/FinanceFrom'
+        - $ref: '#/components/parameters/FinanceTo'
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlatformWallet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/finance/platform-wallet/statement:
+    get:
+      tags:
+        - Finance (back-office)
+      operationId: listPlatformWalletStatement
+      summary: Relevé du portefeuille de la plateforme
+      description: |
+        Lignes des comptes de produit de KSP (`ksp:service_revenue` et `ksp:commission`), les plus récentes d'abord,
+        chacune avec son activité, son poste, son montant signé (positif : KSP gagne ; négatif : un produit est
+        rendu) et le solde du compte après elle. La commission retenue à un encaissement est la ligne
+        `commission_deducted` de cet encaissement. Filtres : `activity`, `category`, `from` (inclus), `to` (exclu).
+        Pagination par curseur.
+
+        Permission : `wallet.platform_wallet.read` (seule condition d’accès). Rôles par défaut qui la portent : `finance_officer`, `super_admin` ;
+        double authentification faite pendant la session (12 heures au plus). Le service revérifie.
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED`, `WALLET_VALIDATION_FAILED` (400), `AUTH_FORBIDDEN` (403).
+      x-ksp-grpc: ksp.wallet.v1.WalletFinanceService/ListPlatformWalletStatement
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: wallet.platform_wallet.read
+      x-ksp-default-roles:
+        - finance_officer
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/FinanceActivity'
+        - $ref: '#/components/parameters/FinanceCategory'
+        - $ref: '#/components/parameters/FinanceFrom'
+        - $ref: '#/components/parameters/FinanceTo'
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlatformWalletStatement'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/finance/transactions:
+    get:
+      tags:
+        - Finance (back-office)
+      operationId: listFinanceTransactions
+      summary: Historique de toutes les transactions
+      description: |
+        Toutes les transactions du grand livre, de toutes les activités, les plus récentes d'abord : rien n'est
+        caché à la finance.
+        Chaque ligne : date, sorte, activité, poste, montant, titulaire, objet payé, libellé, appelant, et ce que la
+        transaction a rapporté à KSP (`platformRevenue`, signé ; nul pour l'argent de tiers). Filtres cumulés :
+        `activity`, `category`, `kind`, `from` (inclus), `to` (exclu), `holderType` avec `holderId`, `objectType` avec
+        `objectId`, `caller`. `category=commission_deducted` : les encaissements (et leurs annulations) qui portent
+        une commission. Pagination par curseur.
+
+        Une activité à la fois, pour qui n'a que la permission de cette activité :
+        `GET /api/v1/admin/finance/cleaning/transactions` et `GET /api/v1/admin/finance/recovery/transactions`.
+
+        Permission : `wallet.transactions.read` (seule condition d’accès). Rôles par défaut qui la portent : `finance_officer`, `super_admin` ;
+        double authentification faite pendant la session (12 heures au plus). Le service revérifie.
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED`, `WALLET_VALIDATION_FAILED` (400), `AUTH_FORBIDDEN` (403).
+      x-ksp-grpc: ksp.wallet.v1.WalletFinanceService/ListTransactions
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: wallet.transactions.read
+      x-ksp-default-roles:
+        - finance_officer
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/FinanceActivity'
+        - $ref: '#/components/parameters/FinanceCategory'
+        - $ref: '#/components/parameters/FinanceKind'
+        - $ref: '#/components/parameters/FinanceFrom'
+        - $ref: '#/components/parameters/FinanceTo'
+        - $ref: '#/components/parameters/FinanceHolderType'
+        - $ref: '#/components/parameters/FinanceHolderId'
+        - $ref: '#/components/parameters/FinanceObjectType'
+        - $ref: '#/components/parameters/FinanceObjectId'
+        - $ref: '#/components/parameters/FinanceCaller'
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceTransactionList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/finance/transactions/export:
+    get:
+      tags:
+        - Finance (back-office)
+      operationId: exportFinanceTransactions
+      summary: Exporter les transactions (CSV)
+      description: |
+        Fichier CSV des transactions d'une période : `from` (inclus) et `to` (exclu) obligatoires, 93 jours au plus
+        par appel. Mêmes filtres, mêmes lignes et même ordre que `GET /api/v1/admin/finance/transactions`.
+
+        Format : UTF-8 avec marque d'ordre des octets, séparateur point-virgule, fins de ligne CRLF, texte entre
+        guillemets quand il le faut, montants entiers en FCFA (sans séparateur de milliers), dates ISO 8601 en UTC.
+        Colonnes stables, dans cet ordre : `date`, `transaction`, `sorte`, `activite`, `poste`, `montant`, `brut`,
+        `commission`, `produit_ksp`, `titulaire_type`, `titulaire`, `objet_type`, `objet`, `objet_part`, `appelant`,
+        `reference`, `libelle`, `annule`, `auteur`. Une colonne ne change ni de nom ni de place ; une nouvelle
+        colonne s'ajoute à la fin. Un libellé qui commence par `=`, `+`, `-` ou `@` est précédé d'une apostrophe
+        (il n'est jamais lu comme une formule par un tableur).
+
+        Qui n'a pas `wallet.transactions.read` n'exporte que les activités qu'il peut lire
+        (`wallet.transactions.read_cleaning`, `wallet.transactions.read_recovery`) : le filtre est forcé par le
+        service.
+
+        Permission : `wallet.transactions.export` (seule condition d’accès). Rôles par défaut qui la portent : `finance_officer`, `super_admin` ;
+        double authentification faite pendant la session (12 heures au plus). Le service revérifie.
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED`, `WALLET_VALIDATION_FAILED` (400 ; période absente, inversée ou de
+        plus de 93 jours : `details.field` vaut `from` ou `to`), `AUTH_FORBIDDEN` (403).
+      x-ksp-grpc: ksp.wallet.v1.WalletFinanceService/ExportTransactions
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: wallet.transactions.export
+      x-ksp-default-roles:
+        - finance_officer
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: Début de la période (inclus), ISO 8601.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: true
+          description: Fin de la période (exclue), ISO 8601 ; 93 jours au plus après `from`.
+          schema:
+            type: string
+            format: date-time
+        - $ref: '#/components/parameters/FinanceActivity'
+        - $ref: '#/components/parameters/FinanceCategory'
+        - $ref: '#/components/parameters/FinanceKind'
+        - $ref: '#/components/parameters/FinanceHolderType'
+        - $ref: '#/components/parameters/FinanceHolderId'
+        - $ref: '#/components/parameters/FinanceObjectType'
+        - $ref: '#/components/parameters/FinanceObjectId'
+        - $ref: '#/components/parameters/FinanceCaller'
+      responses:
+        '200':
+          description: Fichier CSV
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+            Content-Disposition:
+              description: 'Nom du fichier, par exemple `attachment; filename="transactions-2026-11-01-2026-12-01.csv"`.'
+              schema:
+                type: string
+          content:
+            text/csv:
+              schema:
+                type: string
+              example: "date;transaction;sorte;activite;poste;montant;brut;commission;produit_ksp;titulaire_type;titulaire;objet_type;objet;objet_part;appelant;reference;libelle;annule;auteur\r\n2026-11-27T09:12:44.512Z;0193a1f0-5b7c-7d3e-9f4a-6b7c8d9e0f21;service_payment;cleaning;session;15000;;;15000;user;0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d9e0f;cleaning_session;0193a1ee-2c4d-7e5f-8a6b-7c8d9e0f1a2b;;cleaning;cleaning_session:0193a1ee-2c4d-7e5f-8a6b-7c8d9e0f1a2b;Nettoyage — séance 3/15;;0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d9e0f\r\n"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/finance/transactions/{id}:
+    get:
+      tags:
+        - Finance (back-office)
+      operationId: getFinanceTransaction
+      summary: Détail d’une transaction
+      description: |
+        Le détail d'une transaction : ses écritures (comptes débités et crédités, toujours équilibrées), son auteur
+        (`actorId`), son objet, la transaction qu'elle annule ou rembourse (`reversesTransactionId`) et celle qui
+        l'annule ou la rembourse (`reversedByTransactionId`).
+
+        Permission : `wallet.transactions.read` (seule condition d’accès). Rôles par défaut qui la portent : `finance_officer`, `super_admin` ;
+        double authentification faite pendant la session (12 heures au plus). Le service revérifie.
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED` (400), `AUTH_FORBIDDEN` (403), `WALLET_TRANSACTION_NOT_FOUND` (404).
+      x-ksp-grpc: ksp.wallet.v1.WalletFinanceService/GetTransaction
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: wallet.transactions.read
+      x-ksp-default-roles:
+        - finance_officer
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/FinanceTransactionId'
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceTransaction'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/finance/cleaning/transactions:
+    get:
+      tags:
+        - Finance (back-office)
+      operationId: listCleaningFinanceTransactions
+      summary: Transactions du Nettoyage
+      description: |
+        Les transactions de la seule activité Nettoyage (`cleaning`), les plus récentes d'abord : même réponse que
+        `GET /api/v1/admin/finance/transactions`, l'activité étant fixée par la route et revérifiée par le service.
+        Aucune transaction d'une autre activité n'est rendue.
+        Chaque ligne : date, sorte, activité, poste, montant, titulaire, objet payé, libellé, appelant, et ce que la
+        transaction a rapporté à KSP (`platformRevenue`, signé ; nul pour l'argent de tiers). Filtres cumulés :
+        `category`, `kind`, `from` (inclus), `to` (exclu), `holderType` avec `holderId`, `objectType` avec
+        `objectId`, `caller`. `category=commission_deducted` : les encaissements (et leurs annulations) qui portent
+        une commission. Pagination par curseur.
+
+        Permission : `wallet.transactions.read_cleaning` (seule condition d’accès). Rôles par défaut qui la portent : `finance_officer`, `cleaning_admin`, `super_admin` ;
+        double authentification faite pendant la session (12 heures au plus). Le service revérifie.
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED`, `WALLET_VALIDATION_FAILED` (400), `AUTH_FORBIDDEN` (403).
+      x-ksp-grpc: ksp.wallet.v1.WalletFinanceService/ListTransactions
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: wallet.transactions.read_cleaning
+      x-ksp-default-roles:
+        - finance_officer
+        - cleaning_admin
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/FinanceCategory'
+        - $ref: '#/components/parameters/FinanceKind'
+        - $ref: '#/components/parameters/FinanceFrom'
+        - $ref: '#/components/parameters/FinanceTo'
+        - $ref: '#/components/parameters/FinanceHolderType'
+        - $ref: '#/components/parameters/FinanceHolderId'
+        - $ref: '#/components/parameters/FinanceObjectType'
+        - $ref: '#/components/parameters/FinanceObjectId'
+        - $ref: '#/components/parameters/FinanceCaller'
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceTransactionList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/finance/cleaning/transactions/{id}:
+    get:
+      tags:
+        - Finance (back-office)
+      operationId: getCleaningFinanceTransaction
+      summary: Détail d’une transaction du Nettoyage
+      description: |
+        Le détail d'une transaction : ses écritures (comptes débités et crédités, toujours équilibrées), son auteur
+        (`actorId`), son objet, la transaction qu'elle annule ou rembourse (`reversesTransactionId`) et celle qui
+        l'annule ou la rembourse (`reversedByTransactionId`).
+        Une transaction d'une autre activité que Nettoyage est rendue introuvable.
+
+        Permission : `wallet.transactions.read_cleaning` (seule condition d’accès). Rôles par défaut qui la portent : `finance_officer`, `cleaning_admin`, `super_admin` ;
+        double authentification faite pendant la session (12 heures au plus). Le service revérifie.
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED` (400), `AUTH_FORBIDDEN` (403), `WALLET_TRANSACTION_NOT_FOUND` (404).
+      x-ksp-grpc: ksp.wallet.v1.WalletFinanceService/GetTransaction
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: wallet.transactions.read_cleaning
+      x-ksp-default-roles:
+        - finance_officer
+        - cleaning_admin
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/FinanceTransactionId'
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceTransaction'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/finance/recovery/transactions:
+    get:
+      tags:
+        - Finance (back-office)
+      operationId: listRecoveryFinanceTransactions
+      summary: Transactions du Recouvrement
+      description: |
+        Les transactions de la seule activité Recouvrement (`recovery`), les plus récentes d'abord : même réponse que
+        `GET /api/v1/admin/finance/transactions`, l'activité étant fixée par la route et revérifiée par le service.
+        Aucune transaction d'une autre activité n'est rendue.
+        Chaque ligne : date, sorte, activité, poste, montant, titulaire, objet payé, libellé, appelant, et ce que la
+        transaction a rapporté à KSP (`platformRevenue`, signé ; nul pour l'argent de tiers). Filtres cumulés :
+        `category`, `kind`, `from` (inclus), `to` (exclu), `holderType` avec `holderId`, `objectType` avec
+        `objectId`, `caller`. `category=commission_deducted` : les encaissements (et leurs annulations) qui portent
+        une commission. Pagination par curseur.
+
+        Permission : `wallet.transactions.read_recovery` (seule condition d’accès). Rôles par défaut qui la portent : `finance_officer`, `recovery_admin`, `super_admin` ;
+        double authentification faite pendant la session (12 heures au plus). Le service revérifie.
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED`, `WALLET_VALIDATION_FAILED` (400), `AUTH_FORBIDDEN` (403).
+      x-ksp-grpc: ksp.wallet.v1.WalletFinanceService/ListTransactions
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: wallet.transactions.read_recovery
+      x-ksp-default-roles:
+        - finance_officer
+        - recovery_admin
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/FinanceCategory'
+        - $ref: '#/components/parameters/FinanceKind'
+        - $ref: '#/components/parameters/FinanceFrom'
+        - $ref: '#/components/parameters/FinanceTo'
+        - $ref: '#/components/parameters/FinanceHolderType'
+        - $ref: '#/components/parameters/FinanceHolderId'
+        - $ref: '#/components/parameters/FinanceObjectType'
+        - $ref: '#/components/parameters/FinanceObjectId'
+        - $ref: '#/components/parameters/FinanceCaller'
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceTransactionList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/finance/recovery/transactions/{id}:
+    get:
+      tags:
+        - Finance (back-office)
+      operationId: getRecoveryFinanceTransaction
+      summary: Détail d’une transaction du Recouvrement
+      description: |
+        Le détail d'une transaction : ses écritures (comptes débités et crédités, toujours équilibrées), son auteur
+        (`actorId`), son objet, la transaction qu'elle annule ou rembourse (`reversesTransactionId`) et celle qui
+        l'annule ou la rembourse (`reversedByTransactionId`).
+        Une transaction d'une autre activité que Recouvrement est rendue introuvable.
+
+        Permission : `wallet.transactions.read_recovery` (seule condition d’accès). Rôles par défaut qui la portent : `finance_officer`, `recovery_admin`, `super_admin` ;
+        double authentification faite pendant la session (12 heures au plus). Le service revérifie.
+
+        Erreurs : `GATEWAY_VALIDATION_FAILED` (400), `AUTH_FORBIDDEN` (403), `WALLET_TRANSACTION_NOT_FOUND` (404).
+      x-ksp-grpc: ksp.wallet.v1.WalletFinanceService/GetTransaction
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: wallet.transactions.read_recovery
+      x-ksp-default-roles:
+        - finance_officer
+        - recovery_admin
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/FinanceTransactionId'
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinanceTransaction'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -23837,6 +24923,93 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/WalletHolderType'
+    FinanceTransactionId:
+      name: id
+      in: path
+      required: true
+      description: Identifiant de la transaction (UUID).
+      schema:
+        type: string
+        format: uuid
+    FinanceActivity:
+      name: activity
+      in: query
+      required: false
+      description: 'Activité : `cleaning` (Nettoyage), `recovery` (Recouvrement) ou `wallet` (recharges, retraits, crédits saisis par la finance) ; absente : toutes.'
+      schema:
+        $ref: '#/components/schemas/FinanceActivity'
+    FinanceCategory:
+      name: category
+      in: query
+      required: false
+      description: Poste ; absent, tous. Un poste qui n'appartient pas à l'activité demandée ne rend aucune ligne.
+      schema:
+        $ref: '#/components/schemas/FinanceCategory'
+    FinanceKind:
+      name: kind
+      in: query
+      required: false
+      description: Sorte de transaction ; absente, toutes.
+      schema:
+        $ref: '#/components/schemas/FinanceTransactionKind'
+    FinanceFrom:
+      name: from
+      in: query
+      required: false
+      description: Début de la période (inclus), ISO 8601.
+      schema:
+        type: string
+        format: date-time
+    FinanceTo:
+      name: to
+      in: query
+      required: false
+      description: Fin de la période (exclue), ISO 8601 ; jamais avant `from`.
+      schema:
+        type: string
+        format: date-time
+    FinanceHolderType:
+      name: holderType
+      in: query
+      required: false
+      description: Titulaire, avec `holderId`.
+      schema:
+        $ref: '#/components/schemas/WalletHolderType'
+    FinanceHolderId:
+      name: holderId
+      in: query
+      required: false
+      description: Compte ou organisation (UUID d'identity), avec `holderType`.
+      schema:
+        type: string
+        format: uuid
+    FinanceObjectType:
+      name: objectType
+      in: query
+      required: false
+      description: "Type de l'objet payé (`cleaning_session`, `cleaning_request`, `billing_invoice`, `recovery_case_fee`…), avec `objectId`."
+      schema:
+        type: string
+        pattern: ^[a-z][a-z0-9_]{2,49}$
+    FinanceObjectId:
+      name: objectId
+      in: query
+      required: false
+      description: Objet payé (UUID chez le service appelant), avec `objectType`.
+      schema:
+        type: string
+        format: uuid
+    FinanceCaller:
+      name: caller
+      in: query
+      required: false
+      description: Service qui a écrit la transaction ; absent, tous.
+      schema:
+        enum:
+          - cleaning
+          - billing
+          - recovery
+          - wallet
     WalletStatementAccount:
       name: account
       in: query
@@ -25708,6 +26881,589 @@ components:
               origin:
                 enum: [default, custom]
                 description: v2 — livré par un service, ou créé par le super administrateur.
+
+    # Fiche client (back-office)
+    SearchCustomersRequest:
+      type: object
+      additionalProperties: false
+      required: [query]
+      description: Recherche d'un client. La recherche voyage dans le corps, jamais dans l'adresse.
+      properties:
+        query:
+          type: string
+          minLength: 2
+          maxLength: 100
+          description: |
+            Personne : numéro E.164 complet, ou nom (2 lettres au moins). Organisation : IFU (13 chiffres) ou
+            raison sociale (2 caractères au moins).
+        kind:
+          enum: [person, organization]
+          default: person
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 20
+        cursor:
+          type: string
+          format: uuid
+          description: Valeur `nextCursor` de la page précédente.
+
+    CustomerSummary:
+      type: object
+      additionalProperties: false
+      required: [kind, id, name, phone, phoneMasked, ifu, status, createdAt]
+      description: Une ligne de la recherche de clients, personne ou organisation.
+      properties:
+        kind:
+          enum: [person, organization]
+        id:
+          type: string
+          format: uuid
+          description: Compte (personne) ou organisation.
+        name:
+          type: [string, 'null']
+          description: Prénom et nom (null tant que le profil n'est pas complété), ou raison sociale.
+        phone:
+          type: [string, 'null']
+          description: |
+            Personne : numéro complet avec `identity.customer.read_contact` ; null sinon, et pour une
+            organisation.
+        phoneMasked:
+          type: [string, 'null']
+          description: Indicatif et deux derniers chiffres ; null sans numéro, et pour une organisation.
+        ifu:
+          type: [string, 'null']
+          description: Organisation seulement.
+        status:
+          type: string
+          description: |
+            État du compte pour une personne (valeurs de `UserStatus`), de l'organisation sinon (valeurs de
+            `OrganizationStatus`).
+        createdAt:
+          type: string
+          format: date-time
+
+    CustomerSearchResult:
+      type: object
+      additionalProperties: false
+      required: [data, nextCursor]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/CustomerSummary'
+        nextCursor:
+          type: [string, 'null']
+          format: uuid
+
+    CustomerBlockStatus:
+      enum: [ok, unavailable, forbidden]
+      description: |
+        `ok` : bloc lu, `data` rempli ; `unavailable` : service du bloc en panne ou trop lent, la fiche est
+        rendue quand même ; `forbidden` : l'appelant n'a pas le droit de ce bloc (bloc vide).
+
+    CustomerBlockLink:
+      type: object
+      additionalProperties: false
+      required: [name, path, query]
+      description: Route `GET` existante de la liste ou de la fiche détaillée (« voir tout »), avec son filtre.
+      properties:
+        name:
+          type: string
+          description: Nom stable du lien dans le bloc (`requests`, `statement`, `invoices`…).
+        path:
+          type: string
+          description: Chemin de la route, paramètres de chemin déjà remplis.
+        query:
+          type: object
+          description: Paramètres de requête à passer pour ne lire que ce client.
+          additionalProperties:
+            type: string
+
+    CustomerMembership:
+      type: object
+      additionalProperties: false
+      required: [organizationId, legalName, status, role, joinedAt]
+      description: Une organisation dont la personne est membre, avec son rôle.
+      properties:
+        organizationId:
+          type: string
+          format: uuid
+        legalName:
+          type: string
+        status:
+          $ref: '#/components/schemas/OrganizationStatus'
+        role:
+          $ref: '#/components/schemas/OrgRole'
+        joinedAt:
+          type: string
+          format: date-time
+
+    CustomerIdentity:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          userId,
+          firstName,
+          lastName,
+          phone,
+          phoneMasked,
+          email,
+          emailMasked,
+          emailVerified,
+          status,
+          createdAt,
+          suspendedAt,
+          suspensionReason,
+          deletionRequestedAt,
+          deletionScheduledFor,
+          organizations,
+        ]
+      description: Identité d'une personne, lue dans identity.
+      properties:
+        userId:
+          type: string
+          format: uuid
+        firstName:
+          type: [string, 'null']
+        lastName:
+          type: [string, 'null']
+        phone:
+          type: [string, 'null']
+          description: Numéro complet avec `identity.customer.read_contact` ; null sinon.
+        phoneMasked:
+          type: [string, 'null']
+          description: Indicatif et deux derniers chiffres ; null si le compte n'a pas de numéro.
+        email:
+          type: [string, 'null']
+          description: Adresse complète avec `identity.customer.read_contact` ; null sinon.
+        emailMasked:
+          type: [string, 'null']
+          description: Première lettre et domaine ; null si le compte n'a pas d'adresse.
+        emailVerified:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/UserStatus'
+        createdAt:
+          type: string
+          format: date-time
+        suspendedAt:
+          type: [string, 'null']
+          format: date-time
+          description: Suspension en cours ; null sinon.
+        suspensionReason:
+          type: [string, 'null']
+        deletionRequestedAt:
+          type: [string, 'null']
+          format: date-time
+          description: Suppression du compte demandée (UC-ID-11) ; null sinon.
+        deletionScheduledFor:
+          type: [string, 'null']
+          format: date-time
+          description: Date prévue de l'anonymisation ; null sans demande.
+        organizations:
+          type: array
+          description: Organisations dont la personne est membre, les plus récentes d'abord, tous états confondus.
+          items:
+            $ref: '#/components/schemas/CustomerMembership'
+
+    CustomerIdentityBlock:
+      type: object
+      additionalProperties: false
+      required: [status, data, links]
+      description: Identité de la personne. Toujours `ok` (sans identity, la fiche n'est pas rendue).
+      properties:
+        status:
+          const: ok
+        data:
+          $ref: '#/components/schemas/CustomerIdentity'
+        links:
+          type: array
+          description: Fiche de chaque organisation dont la personne est membre (`organization`).
+          items:
+            $ref: '#/components/schemas/CustomerBlockLink'
+
+    CustomerOrganizationMember:
+      type: object
+      additionalProperties: false
+      required: [userId, firstName, lastName, phone, phoneMasked, role, joinedAt]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        firstName:
+          type: [string, 'null']
+        lastName:
+          type: [string, 'null']
+        phone:
+          type: [string, 'null']
+          description: Numéro complet avec `identity.customer.read_contact` ; null sinon.
+        phoneMasked:
+          type: [string, 'null']
+        role:
+          $ref: '#/components/schemas/OrgRole'
+        joinedAt:
+          type: string
+          format: date-time
+
+    CustomerOrganization:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          organizationId,
+          legalName,
+          address,
+          ifu,
+          rccm,
+          billingEmail,
+          status,
+          createdAt,
+          createdBy,
+          reviewedAt,
+          rejectionReason,
+          suspendedAt,
+          suspensionReason,
+          members,
+        ]
+      description: Informations légales, état et membres d'une organisation, lus dans identity.
+      properties:
+        organizationId:
+          type: string
+          format: uuid
+        legalName:
+          type: string
+          description: Raison sociale.
+        address:
+          type: string
+        ifu:
+          type: string
+        rccm:
+          type: [string, 'null']
+        billingEmail:
+          type: [string, 'null']
+          format: email
+          description: E-mail de facturation confirmé ; null sinon.
+        status:
+          $ref: '#/components/schemas/OrganizationStatus'
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          format: uuid
+          description: Compte qui a demandé la création.
+        reviewedAt:
+          type: [string, 'null']
+          format: date-time
+          description: Validation ou refus par KSP ; null tant que la demande est en attente.
+        rejectionReason:
+          type: [string, 'null']
+        suspendedAt:
+          type: [string, 'null']
+          format: date-time
+        suspensionReason:
+          type: [string, 'null']
+        members:
+          type: array
+          description: Membres actifs et leurs rôles.
+          items:
+            $ref: '#/components/schemas/CustomerOrganizationMember'
+
+    CustomerOrganizationBlock:
+      type: object
+      additionalProperties: false
+      required: [status, data, links]
+      description: Organisation et membres. Toujours `ok` (sans identity, la fiche n'est pas rendue).
+      properties:
+        status:
+          const: ok
+        data:
+          $ref: '#/components/schemas/CustomerOrganization'
+        links:
+          type: array
+          description: Fiche de chaque membre (`member`).
+          items:
+            $ref: '#/components/schemas/CustomerBlockLink'
+
+    CustomerWalletData:
+      type: object
+      additionalProperties: false
+      required: [prepaidBalance, owedBalance, lastEntries, pendingWithdrawals, pendingPayouts]
+      description: Portefeuille du titulaire, lu dans wallet (ADR-042, ADR-046).
+      properties:
+        prepaidBalance:
+          $ref: '#/components/schemas/Money'
+          description: Solde du portefeuille prépayé.
+        owedBalance:
+          $ref: '#/components/schemas/Money'
+          description: Fonds que KSP doit au titulaire comme créancier (encaissements pas encore reversés).
+        lastEntries:
+          type: array
+          maxItems: 10
+          description: Les 10 derniers mouvements, les plus récents d'abord (prépayé et fonds dus).
+          items:
+            $ref: '#/components/schemas/WalletStatementLine'
+        pendingWithdrawals:
+          type: array
+          description: |
+            Retraits en cours (`requested`, `awaiting_approval`, `submitted`), les plus récents d'abord ; 20 au
+            plus par statut.
+          items:
+            $ref: '#/components/schemas/Withdrawal'
+        pendingPayouts:
+          type: array
+          description: |
+            Reversements en cours (`pending_submission`, `submitted`), les plus récents d'abord ; 20 au plus
+            par statut.
+          items:
+            $ref: '#/components/schemas/WalletPayout'
+
+    CustomerWalletBlock:
+      type: object
+      additionalProperties: false
+      required: [status, data, links]
+      properties:
+        status:
+          $ref: '#/components/schemas/CustomerBlockStatus'
+        data:
+          oneOf:
+            - $ref: '#/components/schemas/CustomerWalletData'
+            - type: 'null'
+        links:
+          type: array
+          description: '`wallet`, `statement`, `withdrawals`, `payouts` ; vide si `forbidden`.'
+          items:
+            $ref: '#/components/schemas/CustomerBlockLink'
+
+    CustomerUnpaidTotal:
+      type: object
+      additionalProperties: false
+      required: [count, amountDue, complete]
+      description: Nombre et montant d'impayés, calculés à la lecture.
+      properties:
+        count:
+          type: integer
+          minimum: 0
+        amountDue:
+          oneOf:
+            - $ref: '#/components/schemas/Money'
+            - type: 'null'
+          description: Reste dû. Null quand le service ne montre pas les montants à l'appelant.
+        complete:
+          type: boolean
+          description: |
+            false : il y en a plus que la gateway n'en lit en un appel (100 par liste) ; le nombre et le montant
+            sont alors des minimums.
+
+    CustomerCleaningData:
+      type: object
+      additionalProperties: false
+      required: [requests, activePrograms, unpaidSessions, openClaims]
+      description: |
+        Activité Nettoyage du client, lue dans cleaning. Chaque partie est lue avec la permission que
+        cleaning exige pour sa liste détaillée ; une partie que cleaning refuse à l'appelant est null, et le
+        bloc est `forbidden` quand il les refuse toutes.
+      properties:
+        requests:
+          type: [object, 'null']
+          description: Null sans la permission `cleaning.request.read`.
+          additionalProperties: false
+          required: [total, latest]
+          properties:
+            total:
+              type: integer
+              minimum: 0
+              description: Nombre de demandes du client, tous états confondus.
+            latest:
+              type: array
+              maxItems: 5
+              description: Les 5 dernières demandes.
+              items:
+                $ref: '#/components/schemas/CleaningRequestSummary'
+        activePrograms:
+          type: [object, 'null']
+          description: Null sans la permission `cleaning.program.read`.
+          additionalProperties: false
+          required: [total, latest]
+          properties:
+            total:
+              type: integer
+              minimum: 0
+              description: Nombre de programmes en cours (`in_progress`).
+            latest:
+              type: array
+              maxItems: 5
+              items:
+                $ref: '#/components/schemas/CleaningProgram'
+        unpaidSessions:
+          oneOf:
+            - $ref: '#/components/schemas/CustomerUnpaidTotal'
+            - type: 'null'
+          description: |
+            Séances impayées d'un particulier : séances en retard de paiement (`paymentStatus = overdue`) de ses
+            programmes en cours ou suspendus (10 programmes lus au plus). Null pour une organisation, qui règle
+            par facture mensuelle, et sans la permission `cleaning.program.read`.
+        openClaims:
+          type: [object, 'null']
+          description: Null sans la permission `cleaning.claim.manage`.
+          additionalProperties: false
+          required: [total, latest]
+          properties:
+            total:
+              type: integer
+              minimum: 0
+              description: Nombre de réclamations non closes (`open`, `in_progress`).
+            latest:
+              type: array
+              maxItems: 5
+              items:
+                $ref: '#/components/schemas/CleaningClaim'
+
+    CustomerCleaningBlock:
+      type: object
+      additionalProperties: false
+      required: [status, data, links]
+      properties:
+        status:
+          $ref: '#/components/schemas/CustomerBlockStatus'
+        data:
+          oneOf:
+            - $ref: '#/components/schemas/CustomerCleaningData'
+            - type: 'null'
+        links:
+          type: array
+          description: '`requests`, `programs`, `claims` ; vide si `forbidden`.'
+          items:
+            $ref: '#/components/schemas/CustomerBlockLink'
+
+    CustomerRecoveryData:
+      type: object
+      additionalProperties: false
+      required: [cases]
+      description: Activité Recouvrement du client comme créancier, lue dans recovery.
+      properties:
+        cases:
+          type: object
+          additionalProperties: false
+          required: [total, entrustedAmount, recoveredAmount, complete, latest]
+          properties:
+            total:
+              type: integer
+              minimum: 0
+              description: Nombre de dossiers confiés, tous états confondus.
+            entrustedAmount:
+              $ref: '#/components/schemas/Money'
+              description: Montant confié, somme des montants dus (`due`) des dossiers.
+            recoveredAmount:
+              $ref: '#/components/schemas/Money'
+              description: Montant recouvré, somme des montants payés (`paid`) des dossiers.
+            complete:
+              type: boolean
+              description: |
+                false : le créancier a plus de 100 dossiers ; les deux montants portent sur les 100 derniers.
+            latest:
+              type: array
+              maxItems: 5
+              description: Les 5 derniers dossiers.
+              items:
+                $ref: '#/components/schemas/RecoveryCaseSummary'
+
+    CustomerRecoveryBlock:
+      type: object
+      additionalProperties: false
+      required: [status, data, links]
+      properties:
+        status:
+          $ref: '#/components/schemas/CustomerBlockStatus'
+        data:
+          oneOf:
+            - $ref: '#/components/schemas/CustomerRecoveryData'
+            - type: 'null'
+        links:
+          type: array
+          description: '`cases`, `commissionInvoices` ; vide si `forbidden`.'
+          items:
+            $ref: '#/components/schemas/CustomerBlockLink'
+
+    CustomerBillingData:
+      type: object
+      additionalProperties: false
+      required: [unpaidInvoices, latestInvoices, latestPayments]
+      description: Factures du client (billing) et paiements par Mobile Money (payment).
+      properties:
+        unpaidInvoices:
+          $ref: '#/components/schemas/CustomerUnpaidTotal'
+          description: Nombre et reste dû des factures impayées (`overdue`).
+        latestInvoices:
+          type: array
+          maxItems: 5
+          description: Les 5 dernières factures, tous états confondus.
+          items:
+            $ref: '#/components/schemas/Invoice'
+        latestPayments:
+          type: array
+          maxItems: 5
+          description: Les 5 derniers paiements par Mobile Money.
+          items:
+            $ref: '#/components/schemas/Payment'
+
+    CustomerBillingBlock:
+      type: object
+      additionalProperties: false
+      required: [status, data, links]
+      properties:
+        status:
+          $ref: '#/components/schemas/CustomerBlockStatus'
+        data:
+          oneOf:
+            - $ref: '#/components/schemas/CustomerBillingData'
+            - type: 'null'
+        links:
+          type: array
+          description: '`invoices`, `payments` ; vide si `forbidden`.'
+          items:
+            $ref: '#/components/schemas/CustomerBlockLink'
+
+    CustomerFile:
+      type: object
+      additionalProperties: false
+      required: [kind, identity, wallet, cleaning, recovery, billing]
+      description: Fiche d'une personne, avec son identité puis un bloc par activité.
+      properties:
+        kind:
+          const: person
+        identity:
+          $ref: '#/components/schemas/CustomerIdentityBlock'
+        wallet:
+          $ref: '#/components/schemas/CustomerWalletBlock'
+        cleaning:
+          $ref: '#/components/schemas/CustomerCleaningBlock'
+        recovery:
+          $ref: '#/components/schemas/CustomerRecoveryBlock'
+        billing:
+          $ref: '#/components/schemas/CustomerBillingBlock'
+
+    CustomerOrganizationFile:
+      type: object
+      additionalProperties: false
+      required: [kind, organization, wallet, cleaning, recovery, billing]
+      description: Fiche d'une organisation, avec ses informations légales et ses membres, puis un bloc par activité.
+      properties:
+        kind:
+          const: organization
+        organization:
+          $ref: '#/components/schemas/CustomerOrganizationBlock'
+        wallet:
+          $ref: '#/components/schemas/CustomerWalletBlock'
+        cleaning:
+          $ref: '#/components/schemas/CustomerCleaningBlock'
+        recovery:
+          $ref: '#/components/schemas/CustomerRecoveryBlock'
+        billing:
+          $ref: '#/components/schemas/CustomerBillingBlock'
 
     Jwks:
       type: object
@@ -34324,6 +36080,7 @@ components:
       required:
         - transactionId
         - kind
+        - transactionKind
         - direction
         - amount
         - balanceAfter
@@ -34365,6 +36122,28 @@ components:
             - top_up
             - service_payment
             - refund
+        transactionKind:
+          description: |
+            Sorte complète de l'écriture, liste à jour (préférer ce champ à `kind`, dont l'énumération publiée
+            ne peut plus s'étendre sans rupture). Fonds dus au titulaire : `collection` (encaissement),
+            `payout` (reversement retenu), `payout_release` (reversement en échec : montant rendu),
+            `reversal` (annulation d'un encaissement). Portefeuille prépayé : `top_up` (recharge),
+            `service_payment` (paiement d'un service), `refund` (remboursement), `service_credit` (crédit
+            décidé par un service : geste commercial, réclamation, avoir), `withdrawal_hold` (retrait
+            demandé : montant retenu), `withdrawal_settlement` (retrait versé), `withdrawal_release` (retrait
+            refusé ou en échec : montant rendu).
+          enum:
+            - collection
+            - payout
+            - payout_release
+            - reversal
+            - top_up
+            - service_payment
+            - refund
+            - service_credit
+            - withdrawal_hold
+            - withdrawal_settlement
+            - withdrawal_release
         direction:
           description: '`credit` : en faveur du titulaire.'
           enum:
@@ -34548,6 +36327,717 @@ components:
             Provisions du recouvrement détenues par KSP (compte interne `ksp:recovery_provisions`, ADR-060, point 10) :
             versées par les créanciers depuis leur portefeuille prépayé pour les frais de procédure, remboursées du même
             compte. Rendu ici plutôt que dans `internalAccounts`, dont l'énumération ne change pas.
+        withdrawalsInTransit:
+          $ref: '#/components/schemas/Money'
+          description: |
+            Retraits vers Mobile Money demandés, pas encore terminés (compte interne
+            `ksp:prepaid_withdrawals_in_transit`, R-WL-04). Rendu ici plutôt que dans `internalAccounts`, dont
+            l'énumération ne change pas.
+    FinanceActivity:
+      description: |
+        Activité d'une transaction (ADR-065) : `cleaning` (Nettoyage), `recovery` (Recouvrement) ou `wallet` (ce qui
+        n'appartient à aucun métier : recharges, retraits, crédits saisis par la finance).
+      enum:
+        - cleaning
+        - recovery
+        - wallet
+    FinanceCategory:
+      description: |
+        Poste d'une transaction ou d'une ligne de produit (ADR-065), liste fermée.
+
+        Nettoyage (`cleaning`) : `visit_fee` (frais de visite), `session` (séance payée par un particulier),
+        `organization_invoice` (facture payée par une entreprise), `customer_invoice` (facture payée par un
+        particulier), `credit` (avoir, geste commercial, crédit de réclamation, remboursement : en moins).
+
+        Recouvrement (`recovery`) : `commission_deducted` (commission retenue à l'encaissement : poste de la ligne
+        de produit d'un encaissement, jamais celui d'une transaction), `commission_invoiced` (commission facturée),
+        `case_fee` (frais de dossier), `study_fee` (forfait d'étude), `credit` (remboursement de frais ou de
+        commission : en moins), `provision` (provision du créancier : argent de tiers), `collection` (encaissement
+        pour un créancier), `payout` (reversement au créancier).
+
+        Hors métier (`wallet`) : `top_up` (recharge), `withdrawal` (retrait), `manual_credit` (crédit saisi par la
+        finance), `other` (cas que la règle de classement ne connaît pas : classé ici, jamais refusé, et signalé au
+        journal du service).
+      enum:
+        - visit_fee
+        - session
+        - organization_invoice
+        - customer_invoice
+        - credit
+        - commission_deducted
+        - commission_invoiced
+        - case_fee
+        - study_fee
+        - provision
+        - collection
+        - payout
+        - top_up
+        - withdrawal
+        - manual_credit
+        - other
+    FinanceTransactionKind:
+      description: |
+        Sorte d'une transaction du grand livre : `collection` (encaissement), `reversal` (annulation d'un
+        encaissement), `payout_hold` (reversement retenu), `payout_settlement` (reversement effectué),
+        `payout_release` (reversement en échec : montant rendu), `top_up` (recharge), `service_payment` (paiement
+        d'un service), `refund` (remboursement), `service_credit` (crédit décidé par un service), `withdrawal_hold`
+        (retrait retenu), `withdrawal_settlement` (retrait viré), `withdrawal_release` (retrait rendu).
+      enum:
+        - collection
+        - reversal
+        - payout_hold
+        - payout_settlement
+        - payout_release
+        - top_up
+        - service_payment
+        - refund
+        - service_credit
+        - withdrawal_hold
+        - withdrawal_settlement
+        - withdrawal_release
+    PlatformWalletCategory:
+      type: object
+      additionalProperties: false
+      description: Un poste de produit d'une activité.
+      required:
+        - category
+        - revenue
+        - totalRevenue
+        - linesCount
+      properties:
+        category:
+          $ref: '#/components/schemas/FinanceCategory'
+        revenue:
+          $ref: '#/components/schemas/Money'
+          description: Gain sur la période, signé (négatif pour un poste en moins).
+        totalRevenue:
+          $ref: '#/components/schemas/Money'
+          description: Gain depuis l'origine, signé.
+        linesCount:
+          type: integer
+          minimum: 0
+          description: Nombre de lignes de produit de la période.
+    PlatformWalletActivity:
+      type: object
+      additionalProperties: false
+      description: Ce qu'une activité a rapporté à KSP.
+      required:
+        - activity
+        - revenue
+        - totalRevenue
+        - categories
+      properties:
+        activity:
+          $ref: '#/components/schemas/FinanceActivity'
+        revenue:
+          $ref: '#/components/schemas/Money'
+          description: Somme des postes sur la période.
+        totalRevenue:
+          $ref: '#/components/schemas/Money'
+          description: Somme des postes depuis l'origine.
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformWalletCategory'
+    PlatformWallet:
+      type: object
+      additionalProperties: false
+      description: |
+        Portefeuille de la plateforme (ADR-065) : ce que KSP a gagné, et à part l'argent qui n'est pas à KSP. Lu
+        dans le grand livre, sans rien y écrire.
+      required:
+        - period
+        - revenue
+        - totalRevenue
+        - activities
+        - revenueAccounts
+        - thirdPartyFunds
+        - fundsHeld
+        - balanced
+      properties:
+        period:
+          type: object
+          additionalProperties: false
+          description: Période retenue pour `revenue` (début inclus, fin exclue).
+          required:
+            - from
+            - to
+          properties:
+            from:
+              type: string
+              format: date-time
+            to:
+              type: string
+              format: date-time
+        revenue:
+          $ref: '#/components/schemas/Money'
+          description: Gain de KSP sur la période, toutes activités.
+        totalRevenue:
+          $ref: '#/components/schemas/Money'
+          description: Gain de KSP depuis l'origine ; égal à la somme des soldes de `revenueAccounts`.
+        activities:
+          type: array
+          description: Par activité, puis par poste ; une activité ou un poste sans ligne n'y figure pas.
+          items:
+            $ref: '#/components/schemas/PlatformWalletActivity'
+        revenueAccounts:
+          type: array
+          description: Soldes des comptes de produit du grand livre.
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - account
+              - balance
+            properties:
+              account:
+                enum:
+                  - ksp:service_revenue
+                  - ksp:commission
+              balance:
+                $ref: '#/components/schemas/Money'
+        thirdPartyFunds:
+          type: object
+          additionalProperties: false
+          description: Argent détenu par KSP qui ne lui appartient pas ; jamais compté comme un gain.
+          required:
+            - customerWallets
+            - customerWalletsCount
+            - owedToCreditors
+            - creditorsCount
+            - recoveryProvisions
+            - payoutsInTransit
+            - withdrawalsInTransit
+            - total
+          properties:
+            customerWallets:
+              $ref: '#/components/schemas/Money'
+              description: Soldes des portefeuilles prépayés des clients.
+            customerWalletsCount:
+              type: integer
+              minimum: 0
+            owedToCreditors:
+              $ref: '#/components/schemas/Money'
+              description: Fonds dus aux créanciers du Recouvrement (encaissements nets pas encore reversés).
+            creditorsCount:
+              type: integer
+              minimum: 0
+            recoveryProvisions:
+              $ref: '#/components/schemas/Money'
+              description: Provisions versées par les créanciers pour les frais de procédure.
+            payoutsInTransit:
+              $ref: '#/components/schemas/Money'
+              description: Reversements demandés, pas encore terminés.
+            withdrawalsInTransit:
+              $ref: '#/components/schemas/Money'
+              description: Retraits demandés, pas encore terminés.
+            total:
+              $ref: '#/components/schemas/Money'
+        fundsHeld:
+          $ref: '#/components/schemas/Money'
+          description: |
+            Fonds détenus par KSP chez le prestataire de paiement ou en banque (`ksp:collections` plus
+            `ksp:prepaid_funds`) ; égal à `totalRevenue` plus `thirdPartyFunds.total`.
+        balanced:
+          type: boolean
+          description: '`false` : les totaux ne se recoupent pas avec les soldes des comptes internes (écart à signaler).'
+      example:
+        period:
+          from: '2026-10-31T23:00:00.000Z'
+          to: '2026-11-27T10:15:00.000Z'
+        revenue:
+          amount: 1482500
+          currency: XOF
+        totalRevenue:
+          amount: 9731250
+          currency: XOF
+        activities:
+          - activity: cleaning
+            revenue:
+              amount: 1215000
+              currency: XOF
+            totalRevenue:
+              amount: 8120000
+              currency: XOF
+            categories:
+              - category: visit_fee
+                revenue:
+                  amount: 90000
+                  currency: XOF
+                totalRevenue:
+                  amount: 615000
+                  currency: XOF
+                linesCount: 18
+              - category: session
+                revenue:
+                  amount: 705000
+                  currency: XOF
+                totalRevenue:
+                  amount: 4890000
+                  currency: XOF
+                linesCount: 47
+              - category: organization_invoice
+                revenue:
+                  amount: 450000
+                  currency: XOF
+                totalRevenue:
+                  amount: 2760000
+                  currency: XOF
+                linesCount: 3
+              - category: credit
+                revenue:
+                  amount: -30000
+                  currency: XOF
+                totalRevenue:
+                  amount: -145000
+                  currency: XOF
+                linesCount: 2
+          - activity: recovery
+            revenue:
+              amount: 277500
+              currency: XOF
+            totalRevenue:
+              amount: 1636250
+              currency: XOF
+            categories:
+              - category: commission_deducted
+                revenue:
+                  amount: 187500
+                  currency: XOF
+                totalRevenue:
+                  amount: 1106250
+                  currency: XOF
+                linesCount: 12
+              - category: commission_invoiced
+                revenue:
+                  amount: 40000
+                  currency: XOF
+                totalRevenue:
+                  amount: 180000
+                  currency: XOF
+                linesCount: 1
+              - category: case_fee
+                revenue:
+                  amount: 30000
+                  currency: XOF
+                totalRevenue:
+                  amount: 250000
+                  currency: XOF
+                linesCount: 6
+              - category: study_fee
+                revenue:
+                  amount: 20000
+                  currency: XOF
+                totalRevenue:
+                  amount: 100000
+                  currency: XOF
+                linesCount: 2
+          - activity: wallet
+            revenue:
+              amount: -10000
+              currency: XOF
+            totalRevenue:
+              amount: -25000
+              currency: XOF
+            categories:
+              - category: manual_credit
+                revenue:
+                  amount: -10000
+                  currency: XOF
+                totalRevenue:
+                  amount: -25000
+                  currency: XOF
+                linesCount: 1
+        revenueAccounts:
+          - account: ksp:service_revenue
+            balance:
+              amount: 8625000
+              currency: XOF
+          - account: ksp:commission
+            balance:
+              amount: 1106250
+              currency: XOF
+        thirdPartyFunds:
+          customerWallets:
+            amount: 3240000
+            currency: XOF
+          customerWalletsCount: 412
+          owedToCreditors:
+            amount: 5412500
+            currency: XOF
+          creditorsCount: 37
+          recoveryProvisions:
+            amount: 150000
+            currency: XOF
+          payoutsInTransit:
+            amount: 875000
+            currency: XOF
+          withdrawalsInTransit:
+            amount: 25000
+            currency: XOF
+          total:
+            amount: 9702500
+            currency: XOF
+        fundsHeld:
+          amount: 19433750
+          currency: XOF
+        balanced: true
+    PlatformWalletStatementLine:
+      type: object
+      additionalProperties: false
+      description: Une ligne d'un compte de produit de KSP.
+      required:
+        - entryId
+        - transactionId
+        - account
+        - activity
+        - category
+        - kind
+        - amount
+        - balanceAfter
+        - holder
+        - object
+        - description
+        - createdAt
+      properties:
+        entryId:
+          type: string
+          format: uuid
+          description: Identifiant de la ligne.
+        transactionId:
+          type: string
+          format: uuid
+        account:
+          enum:
+            - ksp:service_revenue
+            - ksp:commission
+        activity:
+          $ref: '#/components/schemas/FinanceActivity'
+        category:
+          $ref: '#/components/schemas/FinanceCategory'
+          description: Poste de la ligne — celui de la transaction, ou `commission_deducted` sur `ksp:commission`.
+        kind:
+          $ref: '#/components/schemas/FinanceTransactionKind'
+        amount:
+          $ref: '#/components/schemas/Money'
+          description: Signé — positif quand KSP gagne, négatif quand un produit est rendu.
+        balanceAfter:
+          $ref: '#/components/schemas/Money'
+          description: Solde du compte de produit après cette ligne.
+        holder:
+          $ref: '#/components/schemas/WalletHolder'
+        object:
+          description: Objet payé ; null sinon.
+          oneOf:
+            - $ref: '#/components/schemas/WalletObjectReference'
+            - type: 'null'
+        description:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    PlatformWalletStatement:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - nextCursor
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlatformWalletStatementLine'
+        nextCursor:
+          type:
+            - string
+            - 'null'
+      example:
+        data:
+          - entryId: 0193a1f0-5b7d-7a11-8c22-3d4e5f6a7b8c
+            transactionId: 0193a1f0-5b7c-7d3e-9f4a-6b7c8d9e0f21
+            account: ksp:service_revenue
+            activity: cleaning
+            category: session
+            kind: service_payment
+            amount:
+              amount: 15000
+              currency: XOF
+            balanceAfter:
+              amount: 8625000
+              currency: XOF
+            holder:
+              type: user
+              id: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d9e0f
+            object:
+              service: cleaning
+              objectType: cleaning_session
+              objectId: 0193a1ee-2c4d-7e5f-8a6b-7c8d9e0f1a2b
+              part: null
+            description: Nettoyage — séance 3/15
+            createdAt: '2026-11-27T09:12:44.512Z'
+          - entryId: 0193a1e2-11aa-7b22-8c33-4d5e6f7a8b9c
+            transactionId: 0193a1e2-11a9-7c44-9d55-6e7f8a9b0c1d
+            account: ksp:commission
+            activity: recovery
+            category: commission_deducted
+            kind: collection
+            amount:
+              amount: 3125
+              currency: XOF
+            balanceAfter:
+              amount: 1106250
+              currency: XOF
+            holder:
+              type: organization
+              id: 0192f1c4-0000-7000-8000-00000000a001
+            object: null
+            description: Échéance 2/6
+            createdAt: '2026-11-27T08:57:03.120Z'
+        nextCursor: null
+    FinanceLedgerEntry:
+      type: object
+      additionalProperties: false
+      description: Écriture d'une transaction — compte, sens, montant.
+      required:
+        - account
+        - direction
+        - amount
+      properties:
+        account:
+          type: string
+          description: |
+            Compte du grand livre : `holder:<type>:<id>` (fonds dus à un titulaire), `prepaid:<type>:<id>`
+            (portefeuille prépayé) ou un compte interne de KSP (`ksp:collections`, `ksp:commission`,
+            `ksp:payouts_in_transit`, `ksp:prepaid_funds`, `ksp:service_revenue`,
+            `ksp:prepaid_withdrawals_in_transit`, `ksp:recovery_provisions`).
+        direction:
+          enum:
+            - debit
+            - credit
+        amount:
+          $ref: '#/components/schemas/Money'
+    FinanceTransaction:
+      type: object
+      additionalProperties: false
+      description: Une transaction du grand livre, vue par la finance (ADR-065).
+      required:
+        - id
+        - createdAt
+        - kind
+        - activity
+        - category
+        - amount
+        - grossAmount
+        - commission
+        - commissionRateBps
+        - platformRevenue
+        - holder
+        - object
+        - description
+        - caller
+        - reference
+        - reversesTransactionId
+        - actorId
+        - payoutId
+      properties:
+        id:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        kind:
+          $ref: '#/components/schemas/FinanceTransactionKind'
+        activity:
+          $ref: '#/components/schemas/FinanceActivity'
+        category:
+          $ref: '#/components/schemas/FinanceCategory'
+        amount:
+          $ref: '#/components/schemas/Money'
+          description: Montant pour le titulaire (net d'un encaissement, montant payé, retenu ou rendu) ; toujours positif.
+        grossAmount:
+          description: Encaissement et son annulation — montant brut ; null sinon.
+          oneOf:
+            - $ref: '#/components/schemas/Money'
+            - type: 'null'
+        commission:
+          description: Encaissement et son annulation — commission de KSP ; null sinon.
+          oneOf:
+            - $ref: '#/components/schemas/Money'
+            - type: 'null'
+        commissionRateBps:
+          type:
+            - integer
+            - 'null'
+          minimum: 0
+          maximum: 10000
+          description: Taux en points de base (1 250 = 12,5 %) ; null hors encaissement.
+        platformRevenue:
+          $ref: '#/components/schemas/Money'
+          description: |
+            Ce que la transaction a rapporté à KSP, signé : prix d'une séance, commission d'un encaissement, avoir
+            en moins ; nul pour l'argent de tiers (recharge, retrait, provision, reversement).
+        holder:
+          $ref: '#/components/schemas/WalletHolder'
+        object:
+          description: Objet payé ; null sinon.
+          oneOf:
+            - $ref: '#/components/schemas/WalletObjectReference'
+            - type: 'null'
+        description:
+          type: string
+          description: Libellé du relevé.
+        caller:
+          type: string
+          description: Service qui a écrit la transaction (`cleaning`, `billing`, `recovery` ou `wallet`).
+        reference:
+          type: string
+          description: Référence d'idempotence de l'appelant.
+        reversesTransactionId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: Transaction annulée ou remboursée par celle-ci.
+        actorId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: Auteur — client qui paie ou recharge, membre de la finance qui crédite ; null sinon.
+        payoutId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: Reversement concerné (`GET /api/v1/admin/wallet/payouts`) ; null sinon.
+        entries:
+          type: array
+          description: Détail seulement — écritures équilibrées (somme des débits = somme des crédits).
+          items:
+            $ref: '#/components/schemas/FinanceLedgerEntry'
+        reversedByTransactionId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: Détail seulement — transaction qui annule ou rembourse celle-ci ; null sinon.
+      example:
+        id: 0193a1e2-11a9-7c44-9d55-6e7f8a9b0c1d
+        createdAt: '2026-11-27T08:57:03.120Z'
+        kind: collection
+        activity: recovery
+        category: collection
+        amount:
+          amount: 21875
+          currency: XOF
+        grossAmount:
+          amount: 25000
+          currency: XOF
+        commission:
+          amount: 3125
+          currency: XOF
+        commissionRateBps: 1250
+        platformRevenue:
+          amount: 3125
+          currency: XOF
+        holder:
+          type: organization
+          id: 0192f1c4-0000-7000-8000-00000000a001
+        object: null
+        description: Échéance 2/6
+        caller: recovery
+        reference: payment:0193a1e2-0f00-7a00-8b00-000000000042
+        reversesTransactionId: null
+        actorId: null
+        payoutId: null
+        entries:
+          - account: ksp:collections
+            direction: debit
+            amount:
+              amount: 25000
+              currency: XOF
+          - account: holder:organization:0192f1c4-0000-7000-8000-00000000a001
+            direction: credit
+            amount:
+              amount: 21875
+              currency: XOF
+          - account: ksp:commission
+            direction: credit
+            amount:
+              amount: 3125
+              currency: XOF
+        reversedByTransactionId: null
+    FinanceTransactionList:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - nextCursor
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/FinanceTransaction'
+        nextCursor:
+          type:
+            - string
+            - 'null'
+      example:
+        data:
+          - id: 0193a1f0-5b7c-7d3e-9f4a-6b7c8d9e0f21
+            createdAt: '2026-11-27T09:12:44.512Z'
+            kind: service_payment
+            activity: cleaning
+            category: session
+            amount:
+              amount: 15000
+              currency: XOF
+            grossAmount: null
+            commission: null
+            commissionRateBps: null
+            platformRevenue:
+              amount: 15000
+              currency: XOF
+            holder:
+              type: user
+              id: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d9e0f
+            object:
+              service: cleaning
+              objectType: cleaning_session
+              objectId: 0193a1ee-2c4d-7e5f-8a6b-7c8d9e0f1a2b
+              part: null
+            description: Nettoyage — séance 3/15
+            caller: cleaning
+            reference: cleaning_session:0193a1ee-2c4d-7e5f-8a6b-7c8d9e0f1a2b
+            reversesTransactionId: null
+            actorId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d9e0f
+            payoutId: null
+          - id: 0193a1d4-77c1-7e02-8f13-2a3b4c5d6e7f
+            createdAt: '2026-11-27T08:40:10.004Z'
+            kind: top_up
+            activity: wallet
+            category: top_up
+            amount:
+              amount: 20000
+              currency: XOF
+            grossAmount: null
+            commission: null
+            commissionRateBps: null
+            platformRevenue:
+              amount: 0
+              currency: XOF
+            holder:
+              type: user
+              id: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d9e0f
+            object: null
+            description: Recharge Mobile Money
+            caller: wallet
+            reference: payment:0193a1d4-7000-7a00-8b00-000000000017
+            reversesTransactionId: null
+            actorId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d9e0f
+            payoutId: null
+        nextCursor: 0193a1d4-77c1-7e02-8f13-2a3b4c5d6e7f
     WalletTopUpRequest:
       type: object
       additionalProperties: false

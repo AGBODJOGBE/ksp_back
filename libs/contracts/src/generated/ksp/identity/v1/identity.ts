@@ -127,6 +127,13 @@ export enum OrgRole {
   UNRECOGNIZED = "UNRECOGNIZED",
 }
 
+export enum CustomerKind {
+  CUSTOMER_KIND_UNSPECIFIED = "CUSTOMER_KIND_UNSPECIFIED",
+  CUSTOMER_KIND_PERSON = "CUSTOMER_KIND_PERSON",
+  CUSTOMER_KIND_ORGANIZATION = "CUSTOMER_KIND_ORGANIZATION",
+  UNRECOGNIZED = "UNRECOGNIZED",
+}
+
 export interface User {
   id: string;
   status: UserStatus;
@@ -1273,6 +1280,108 @@ export interface RemoveOrganizationMemberRequest {
 }
 
 export interface RemoveOrganizationMemberResponse {
+}
+
+/** Une ligne de la recherche : une personne ou une organisation. */
+export interface CustomerSummary {
+  kind: CustomerKind;
+  /** Compte (personne) ou organisation. */
+  id: string;
+  /** Prénom et nom (vide tant que le profil n'est pas complété), ou raison sociale. */
+  name: string;
+  /** Personne seulement. Numéro complet avec identity.customer.read_contact ; vide sinon. */
+  phoneE164: string;
+  /** Indicatif et deux derniers chiffres ; vide si le compte n'a pas de numéro. */
+  phoneMasked: string;
+  /** Personne : état du compte. */
+  userStatus: UserStatus;
+  /** Organisation : état de l'organisation. */
+  organizationStatus: OrganizationStatus;
+  createdAt: string;
+  /** Organisation seulement. */
+  ifu: string;
+}
+
+export interface SearchCustomersRequest {
+  /** 2 à 100 caractères. */
+  query: string;
+  /** Non précisé : personnes. */
+  kind: CustomerKind;
+  /** 20 par défaut, 50 au plus. */
+  limit: number;
+  /** next_cursor de la page précédente ; vide pour la première page. */
+  cursor: string;
+}
+
+export interface SearchCustomersResponse {
+  customers: CustomerSummary[];
+  /** Vide : dernière page. */
+  nextCursor: string;
+}
+
+/** Une organisation dont la personne est membre. */
+export interface CustomerMembership {
+  organizationId: string;
+  legalName: string;
+  status: OrganizationStatus;
+  role: OrgRole;
+  joinedAt: string;
+}
+
+/** Identité d'une personne, pour la fiche client. */
+export interface Customer {
+  userId: string;
+  status: UserStatus;
+  /** Vides tant que le profil n'est pas complété. */
+  firstName: string;
+  lastName: string;
+  /** Numéro complet avec identity.customer.read_contact ; vide sinon. */
+  phoneE164: string;
+  /** Indicatif et deux derniers chiffres ; vide si le compte n'a pas de numéro. */
+  phoneMasked: string;
+  /** Adresse complète avec identity.customer.read_contact ; vide sinon. */
+  email: string;
+  /** Première lettre et domaine ; vide si le compte n'a pas d'adresse. */
+  emailMasked: string;
+  emailVerified: boolean;
+  createdAt: string;
+  /** Suspension en cours ; vides sinon. */
+  suspendedAt: string;
+  suspensionReason: string;
+  /** Suppression demandée (UC-ID-11) ; vides sinon. */
+  deletionRequestedAt: string;
+  deletionScheduledFor: string;
+  /** Les plus récentes d'abord, tous états confondus. */
+  organizations: CustomerMembership[];
+}
+
+export interface GetCustomerRequest {
+  userId: string;
+}
+
+export interface GetCustomerResponse {
+  customer?: Customer | undefined;
+}
+
+/** Un membre d'une organisation, pour la fiche client. */
+export interface CustomerOrganizationMember {
+  userId: string;
+  role: OrgRole;
+  firstName: string;
+  lastName: string;
+  /** Numéro complet avec identity.customer.read_contact ; vide sinon. */
+  phoneE164: string;
+  phoneMasked: string;
+  joinedAt: string;
+}
+
+export interface GetCustomerOrganizationRequest {
+  organizationId: string;
+}
+
+export interface GetCustomerOrganizationResponse {
+  organization?: Organization | undefined;
+  members: CustomerOrganizationMember[];
 }
 
 /** Appelé par tous les services autorisés par la carte des services. */
@@ -2979,3 +3088,137 @@ export function AccountAdminServiceControllerMethods() {
 }
 
 export const ACCOUNT_ADMIN_SERVICE_NAME = "AccountAdminService";
+
+/**
+ * ---------------------------------------------------------------------------
+ * Fiche client — back-office, réservé à la gateway. Recherche d'un client (personne ou
+ * organisation) et lecture de son identité pour la fiche client de la finance et des
+ * administrateurs de métier. Les blocs d'activité de la fiche (portefeuille, Nettoyage,
+ * Recouvrement, factures et paiements) sont lus par la gateway dans chaque service, au moment de
+ * l'appel : identity ne rend que ce qu'il possède, et ne recopie rien.
+ *
+ * Droits, revérifiés ici (la gateway filtre déjà selon son manifeste) :
+ *   - identity.customer.read : les trois lectures. Numéros de téléphone et e-mail masqués ;
+ *   - identity.customer.read_contact : numéros et e-mail rendus en entier (finance, direction).
+ * Les deux permissions sont déclarées par identity dans son propre catalogue (RBAC dynamique,
+ * ADR-057) ; valables partout ou dans au moins une commune. Double authentification faite pendant
+ * la session du back-office (12 heures au plus).
+ *
+ * Un client est un compte sans rôle actif du back-office : le compte d'un membre du personnel est
+ * introuvable ici (il se lit par AccountAdminService). Un compte supprimé est introuvable.
+ *
+ * Chaque fiche lue avec les coordonnées complètes est tracée dans le journal d'audit d'identity :
+ * action customer.file_read, auteur, identifiant du client, date ; aucune donnée personnelle.
+ *
+ * Erreurs (code AppError → statut gRPC) :
+ *   AUTH_REQUIRED                    UNAUTHENTICATED
+ *   AUTH_FORBIDDEN                   PERMISSION_DENIED   permission manquante (details.permission)
+ *   AUTH_MFA_REQUIRED                PERMISSION_DENIED   double authentification absente
+ *   IDENTITY_ACCOUNT_ADMIN_INVALID   INVALID_ARGUMENT    details.field = query (recherche trop
+ *                                                        courte, trop longue ou genre inconnu)
+ *   IDENTITY_USER_NOT_FOUND          NOT_FOUND           compte inconnu, supprimé ou du personnel
+ *   IDENTITY_ORGANIZATION_NOT_FOUND  NOT_FOUND
+ * ---------------------------------------------------------------------------
+ */
+
+export interface CustomerAdminServiceClient {
+  /**
+   * Personnes : numéro E.164 complet (ce compte), sinon nom (2 lettres au moins, chaque mot dans le
+   * prénom ou le nom). Organisations : IFU (13 chiffres, espaces ignorés) ou raison sociale
+   * (2 caractères au moins). Les plus récents d'abord.
+   */
+
+  searchCustomers(request: SearchCustomersRequest, metadata?: Metadata): Observable<SearchCustomersResponse>;
+
+  /** Identité d'une personne, avec les organisations dont elle est membre et son rôle dans chacune. */
+
+  getCustomer(request: GetCustomerRequest, metadata?: Metadata): Observable<GetCustomerResponse>;
+
+  /** Informations légales d'une organisation, son état, ses membres et leurs rôles. */
+
+  getCustomerOrganization(
+    request: GetCustomerOrganizationRequest,
+    metadata?: Metadata,
+  ): Observable<GetCustomerOrganizationResponse>;
+}
+
+/**
+ * ---------------------------------------------------------------------------
+ * Fiche client — back-office, réservé à la gateway. Recherche d'un client (personne ou
+ * organisation) et lecture de son identité pour la fiche client de la finance et des
+ * administrateurs de métier. Les blocs d'activité de la fiche (portefeuille, Nettoyage,
+ * Recouvrement, factures et paiements) sont lus par la gateway dans chaque service, au moment de
+ * l'appel : identity ne rend que ce qu'il possède, et ne recopie rien.
+ *
+ * Droits, revérifiés ici (la gateway filtre déjà selon son manifeste) :
+ *   - identity.customer.read : les trois lectures. Numéros de téléphone et e-mail masqués ;
+ *   - identity.customer.read_contact : numéros et e-mail rendus en entier (finance, direction).
+ * Les deux permissions sont déclarées par identity dans son propre catalogue (RBAC dynamique,
+ * ADR-057) ; valables partout ou dans au moins une commune. Double authentification faite pendant
+ * la session du back-office (12 heures au plus).
+ *
+ * Un client est un compte sans rôle actif du back-office : le compte d'un membre du personnel est
+ * introuvable ici (il se lit par AccountAdminService). Un compte supprimé est introuvable.
+ *
+ * Chaque fiche lue avec les coordonnées complètes est tracée dans le journal d'audit d'identity :
+ * action customer.file_read, auteur, identifiant du client, date ; aucune donnée personnelle.
+ *
+ * Erreurs (code AppError → statut gRPC) :
+ *   AUTH_REQUIRED                    UNAUTHENTICATED
+ *   AUTH_FORBIDDEN                   PERMISSION_DENIED   permission manquante (details.permission)
+ *   AUTH_MFA_REQUIRED                PERMISSION_DENIED   double authentification absente
+ *   IDENTITY_ACCOUNT_ADMIN_INVALID   INVALID_ARGUMENT    details.field = query (recherche trop
+ *                                                        courte, trop longue ou genre inconnu)
+ *   IDENTITY_USER_NOT_FOUND          NOT_FOUND           compte inconnu, supprimé ou du personnel
+ *   IDENTITY_ORGANIZATION_NOT_FOUND  NOT_FOUND
+ * ---------------------------------------------------------------------------
+ */
+
+export interface CustomerAdminServiceController {
+  /**
+   * Personnes : numéro E.164 complet (ce compte), sinon nom (2 lettres au moins, chaque mot dans le
+   * prénom ou le nom). Organisations : IFU (13 chiffres, espaces ignorés) ou raison sociale
+   * (2 caractères au moins). Les plus récents d'abord.
+   */
+
+  searchCustomers(
+    request: SearchCustomersRequest,
+    metadata?: Metadata,
+  ): Promise<SearchCustomersResponse> | Observable<SearchCustomersResponse> | SearchCustomersResponse;
+
+  /** Identité d'une personne, avec les organisations dont elle est membre et son rôle dans chacune. */
+
+  getCustomer(
+    request: GetCustomerRequest,
+    metadata?: Metadata,
+  ): Promise<GetCustomerResponse> | Observable<GetCustomerResponse> | GetCustomerResponse;
+
+  /** Informations légales d'une organisation, son état, ses membres et leurs rôles. */
+
+  getCustomerOrganization(
+    request: GetCustomerOrganizationRequest,
+    metadata?: Metadata,
+  ):
+    | Promise<GetCustomerOrganizationResponse>
+    | Observable<GetCustomerOrganizationResponse>
+    | GetCustomerOrganizationResponse;
+}
+
+export function CustomerAdminServiceControllerMethods() {
+  return function (constructor: Function) {
+    const grpcMethods: string[] = ["searchCustomers", "getCustomer", "getCustomerOrganization"];
+    for (const method of grpcMethods) {
+      const descriptor: any = Reflect.getOwnPropertyDescriptor(constructor.prototype, method);
+      GrpcMethod("CustomerAdminService", method)(constructor.prototype[method], method, descriptor);
+      Object.defineProperty(constructor.prototype, method, descriptor);
+    }
+    const grpcStreamMethods: string[] = [];
+    for (const method of grpcStreamMethods) {
+      const descriptor: any = Reflect.getOwnPropertyDescriptor(constructor.prototype, method);
+      GrpcStreamMethod("CustomerAdminService", method)(constructor.prototype[method], method, descriptor);
+      Object.defineProperty(constructor.prototype, method, descriptor);
+    }
+  };
+}
+
+export const CUSTOMER_ADMIN_SERVICE_NAME = "CustomerAdminService";

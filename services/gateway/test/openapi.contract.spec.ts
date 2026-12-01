@@ -12,6 +12,7 @@ import { parse } from 'yaml';
 import { z } from 'zod';
 import { DEFAULT_RATE_LIMITS } from '../src/domain/rate-limit/rate-limits';
 import { CLEANING_ROUTES, type CleaningOperationId } from '../src/domain/routing/cleaning-routes';
+import { FINANCE_ROUTES } from '../src/domain/routing/finance-routes';
 import { ROUTE_MANIFEST, type RouteDefinition } from '../src/domain/routing/route-manifest';
 import { CLEANING_BINDINGS, CLEANING_MESSAGES } from '../src/infrastructure/grpc/cleaning-bindings';
 import { type CleaningBinding, CleaningCodec } from '../src/infrastructure/grpc/cleaning-codec';
@@ -23,6 +24,7 @@ import { CLEANING_REQUESTS } from '../src/interfaces/http/cleaning-schemas';
 import { CleaningHttpController } from '../src/interfaces/http/cleaning.controller';
 import { DocumentHttpController } from '../src/interfaces/http/document.controller';
 import { FileHttpController } from '../src/interfaces/http/file.controller';
+import { FinanceHttpController } from '../src/interfaces/http/finance.controller';
 import { IdentityHttpController } from '../src/interfaces/http/identity.controller';
 import { JwksHttpController } from '../src/interfaces/http/jwks.controller';
 import { NotificationHttpController } from '../src/interfaces/http/notification.controller';
@@ -44,6 +46,9 @@ import { type FileServer, startFileStub } from './support/file-stub';
 import { LINK_TOKEN, type PaymentServer, startPaymentStub } from './support/payment-stub';
 import { DEBTOR_TOKEN, type RecoveryServer, startRecoveryStub } from './support/recovery-stub';
 import { startWalletStub, type WalletServer } from './support/wallet-stub';
+// Fiche client
+import { CustomerHttpController } from '../src/interfaces/http/customer.controller';
+import { primeCleaningLists } from './support/customer-file';
 import {
   type IdentityServer,
   ORIGINS,
@@ -100,7 +105,6 @@ const NOT_YET_EXPOSED = [
   'getMyBillingPreferences',
   'updateMyBillingPreferences',
   'issueAdminCreditNote',
-  'listCreditNotes',
 ];
 
 /**
@@ -166,6 +170,12 @@ function absolutize(value: unknown): unknown {
 const ajv = new Ajv2020({ strict: false, allErrors: true });
 addFormats(ajv);
 ajv.addSchema({ $id: DOC_ID, components: doc.components });
+
+/** Types de contenu qu'une réponse déclare au contrat. */
+function responseContentTypes(operationId: string, status: number): string[] {
+  const response = operation(operationId).op.responses[String(status)];
+  return Object.keys(resolveRef(response as Json & { content?: Json }).content ?? {});
+}
 
 function responseSchema(operationId: string, status: number): ValidateFunction {
   const response = operation(operationId).op.responses[String(status)];
@@ -264,6 +274,10 @@ describe('contrat OpenAPI : manifeste de routage', () => {
       DocumentHttpController,
       RecoveryHttpController,
       RecoveryAdminHttpController,
+      // Fiche client
+      CustomerHttpController,
+      // Finance (ADR-065)
+      FinanceHttpController,
     ]) {
       expect(Reflect.getMetadata(PATH_METADATA, controller)).toBe('/');
       for (const handler of handlers(controller)) {
@@ -1072,7 +1086,84 @@ describe('contrat OpenAPI : réponses réelles de la gateway', () => {
     ['clés publiques', 'getJwks', 200, () => from(http().get('/.well-known/jwks.json'), 'none')],
     ...serviceScenarios(),
     ...cleaningScenarios(),
+    // Fiche client
+    ...customerFileScenarios(),
+    ...financeScenarios(),
   ];
+
+  /**
+   * Finance (ADR-065) : un succès par route, avec la permission de la route dans le jeton (seule
+   * condition d'accès), puis les refus : permission absente, transaction introuvable, paramètre
+   * invalide.
+   */
+  function financeScenarios(): typeof scenarios {
+    const ID = '0193a1e2-11a9-7c44-9d55-6e7f8a9b0c1d';
+    const PERIOD = 'from=2026-11-01T00:00:00Z&to=2026-12-01T00:00:00Z';
+    const call = async (operationId: string, options: { perms?: string[]; query?: string } = {}) => {
+      const { path, op } = operation(operationId);
+      const bearer = await keys.accessToken({
+        claims: { client_id: 'backoffice', mfa: true, perms: options.perms ?? [op['x-ksp-permission']] },
+      });
+      const query = options.query ?? (operationId === 'exportFinanceTransactions' ? PERIOD : '');
+      return from(http().get(`${path.replace('{id}', ID)}${query ? `?${query}` : ''}`), 'backoffice').set(
+        'Authorization',
+        `Bearer ${bearer}`,
+      );
+    };
+    const successes = FINANCE_ROUTES.map(
+      (route) =>
+        [
+          `succès ${route.operationId}`,
+          route.operationId,
+          200,
+          () => call(route.operationId),
+        ] as (typeof scenarios)[number],
+    );
+    return [
+      ...successes,
+      [
+        'finance : permission du portefeuille absente',
+        'getPlatformWallet',
+        403,
+        () => call('getPlatformWallet', { perms: ['wallet.transactions.read'] }),
+      ],
+      [
+        'finance : admin du Nettoyage sur toutes les transactions',
+        'listFinanceTransactions',
+        403,
+        () => call('listFinanceTransactions', { perms: ['wallet.transactions.read_cleaning'] }),
+      ],
+      [
+        'finance : activité inconnue',
+        'listFinanceTransactions',
+        400,
+        () => call('listFinanceTransactions', { query: 'activity=tourism' }),
+      ],
+      [
+        'finance : transaction d’une autre activité, introuvable',
+        'getCleaningFinanceTransaction',
+        404,
+        () => {
+          wallet.stub.on('getTransaction', () =>
+            Promise.reject(AppError.notFound('WALLET_TRANSACTION_NOT_FOUND', 'Introuvable.')),
+          );
+          return call('getCleaningFinanceTransaction');
+        },
+      ],
+      [
+        'finance : export sans période',
+        'exportFinanceTransactions',
+        400,
+        () => call('exportFinanceTransactions', { query: 'activity=cleaning' }),
+      ],
+      [
+        'finance : export sans la permission d’export',
+        'exportFinanceTransactions',
+        403,
+        () => call('exportFinanceTransactions', { perms: ['wallet.transactions.read'] }),
+      ],
+    ];
+  }
 
   /**
    * Facturation, paiement, fichiers, portefeuille, documents, organisations, comptes, notifications :
@@ -1141,13 +1232,15 @@ describe('contrat OpenAPI : réponses réelles de la gateway', () => {
       return body === undefined ? req : req.send(body as object);
     };
     const successes = exposed
+      // Fiche client : ses scénarios portent un jeton avec permissions (customerFileScenarios).
+      .filter(({ path }) => !path.startsWith('/api/v1/admin/customers/'))
       .filter(
         ({ path }) =>
           path.includes('/billing') ||
           // Préfixes du paiement seulement : les routes du recouvrement contiennent aussi « /payment ».
           ((path.startsWith('/api/v1/payment/') || path.startsWith('/api/v1/admin/payment/')) &&
             !path.includes('/webhooks/')) ||
-          path.includes('/recovery/') ||
+          (path.includes('/recovery/') && !path.startsWith('/api/v1/admin/finance/')) ||
           path.startsWith('/api/v1/file/') ||
           path.includes('/wallet') ||
           path.startsWith('/api/v1/document/') ||
@@ -1954,6 +2047,151 @@ describe('contrat OpenAPI : réponses réelles de la gateway', () => {
     });
   }
 
+  /**
+   * Fiche client : recherche, fiche d'une personne et d'une organisation. Le jeton porte la permission
+   * de la route et, selon le scénario, le droit de chaque bloc ; les services simulés répondent leurs
+   * messages complets (cleaning : exemple complet de chaque liste).
+   */
+  function customerFileScenarios(): typeof scenarios {
+    const ID = '0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0002';
+    const READ = 'identity.customer.read';
+    const BLOCKS = ['wallet', 'cleaning', 'recovery', 'billing'].map(
+      (block) => `identity.customer.read_${block}`,
+    );
+    const ALL = [READ, 'identity.customer.read_contact', ...BLOCKS];
+    // Utilisateur à part : ses compteurs de limites ne gênent pas les autres scénarios.
+    const subject = '0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0f1c';
+    const send = async (
+      operationId: 'searchCustomers' | 'getCustomerFile' | 'getCustomerOrganizationFile',
+      perms: string[],
+    ) => {
+      const { path, method, op } = operation(operationId);
+      const url = path.replace('{userId}', ID).replace('{organizationId}', ID);
+      const bearer = await keys.accessToken({
+        subject,
+        claims: { client_id: 'backoffice', mfa: true, perms },
+      });
+      const req = from(http()[method.toLowerCase() as 'get' | 'post'](url), 'backoffice').set(
+        'Authorization',
+        `Bearer ${bearer}`,
+      );
+      const content = op.requestBody?.content['application/json'];
+      const body = content?.example ?? Object.values(content?.examples ?? {})[0]?.value;
+      return body === undefined ? req : req.send(body as object);
+    };
+    const file = async (
+      operationId: 'getCustomerFile' | 'getCustomerOrganizationFile',
+      perms: string[],
+      statuses: Record<string, string>,
+      arrange: () => void = () => undefined,
+    ) => {
+      primeCleaningLists(cleaning.stub);
+      arrange();
+      const res = await send(operationId, perms);
+      expect(
+        Object.fromEntries(Object.keys(statuses).map((block) => [block, res.body[block]?.status])),
+      ).toEqual(statuses);
+      return res;
+    };
+    const everywhere = { wallet: 'ok', cleaning: 'ok', recovery: 'ok', billing: 'ok' };
+    return [
+      ['succès searchCustomers', 'searchCustomers', 200, () => send('searchCustomers', ALL)],
+      [
+        'succès getCustomerFile',
+        'getCustomerFile',
+        200,
+        () => file('getCustomerFile', ALL, { identity: 'ok', ...everywhere }),
+      ],
+      [
+        'succès getCustomerOrganizationFile',
+        'getCustomerOrganizationFile',
+        200,
+        () => file('getCustomerOrganizationFile', ALL, { organization: 'ok', ...everywhere }),
+      ],
+      [
+        'fiche client : administrateur du Nettoyage, autres blocs refusés',
+        'getCustomerFile',
+        200,
+        () =>
+          file('getCustomerFile', [READ, 'identity.customer.read_cleaning'], {
+            identity: 'ok',
+            wallet: 'forbidden',
+            cleaning: 'ok',
+            recovery: 'forbidden',
+            billing: 'forbidden',
+          }),
+      ],
+      [
+        'fiche client : service en panne, bloc indisponible',
+        'getCustomerFile',
+        200,
+        () =>
+          file('getCustomerFile', ALL, { ...everywhere, wallet: 'unavailable' }, () =>
+            wallet.stub.on('getHolderWallet', () =>
+              Promise.reject(AppError.unavailable('WALLET_UNAVAILABLE', 'Indisponible.')),
+            ),
+          ),
+      ],
+      [
+        'fiche client : partie du Nettoyage refusée par cleaning',
+        'getCustomerOrganizationFile',
+        200,
+        () =>
+          file('getCustomerOrganizationFile', ALL, everywhere, () =>
+            cleaning.stub.on('listClaims', () =>
+              Promise.reject(AppError.forbidden('AUTH_FORBIDDEN', 'Droits insuffisants.')),
+            ),
+          ),
+      ],
+      [
+        'fiche client : recherche trop courte',
+        'searchCustomers',
+        400,
+        async () => {
+          const { path } = operation('searchCustomers');
+          const bearer = await keys.accessToken({
+            subject,
+            claims: { client_id: 'backoffice', mfa: true, perms: ALL },
+          });
+          return from(http().post(path), 'backoffice')
+            .set('Authorization', `Bearer ${bearer}`)
+            .send({ query: 'D' });
+        },
+      ],
+      ['fiche client : sans la permission', 'getCustomerFile', 403, () => send('getCustomerFile', BLOCKS)],
+      [
+        'fiche client : client inconnu',
+        'getCustomerFile',
+        404,
+        () => {
+          fail('getCustomer', AppError.notFound('IDENTITY_USER_NOT_FOUND', 'Compte introuvable.'));
+          return send('getCustomerFile', ALL);
+        },
+      ],
+      [
+        'fiche client : organisation inconnue',
+        'getCustomerOrganizationFile',
+        404,
+        () => {
+          fail(
+            'getCustomerOrganization',
+            AppError.notFound('IDENTITY_ORGANIZATION_NOT_FOUND', 'Organisation introuvable.'),
+          );
+          return send('getCustomerOrganizationFile', ALL);
+        },
+      ],
+      [
+        'fiche client : identity en panne',
+        'getCustomerFile',
+        503,
+        () => {
+          fail('getCustomer', AppError.unavailable('IDENTITY_UNAVAILABLE', 'Indisponible.'));
+          return send('getCustomerFile', ALL);
+        },
+      ],
+    ];
+  }
+
   it('chaque opération du contrat a au moins un scénario de succès', () => {
     const succeeded = new Set(scenarios.filter(([, , status]) => status < 300).map(([, id]) => id));
     expect([...succeeded].sort()).toEqual(exposed.map(({ op }) => op.operationId).sort());
@@ -1969,6 +2207,11 @@ describe('contrat OpenAPI : réponses réelles de la gateway', () => {
       if (status === 204) {
         // Réponse sans corps.
         expect(res.text).toBe('');
+      } else if (responseContentTypes(operationId, status).includes('text/csv')) {
+        // Finance (ADR-065) : fichier CSV rendu tel quel, avec son nom.
+        expect(res.headers['content-type']).toMatch(/^text\/csv/);
+        expect(res.headers['content-disposition']).toMatch(/^attachment; filename="[a-z0-9-]+\.csv"$/);
+        expect(res.text.split('\r\n')[0]).toMatch(/^\uFEFFdate;transaction;sorte;activite;poste;montant;/);
       } else {
         const validate = responseSchema(operationId, status);
         expect(validate(res.body) ? [] : validate.errors).toEqual([]);

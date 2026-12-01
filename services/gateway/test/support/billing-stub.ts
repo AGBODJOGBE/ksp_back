@@ -169,7 +169,29 @@ const DEFAULTS: Record<Method, () => unknown> = {
   getMyBillingPreferences: () => ({}),
   updateMyBillingPreferences: () => ({}),
   issueAdminCreditNote: () => ({}),
-  listCreditNotes: () => ({}),
+  // Avoirs émis (R-PE-07), lecture seule.
+  listCreditNotes: (): billingV1.ListCreditNotesResponse => ({
+    creditNotes: [
+      {
+        id: '0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d0a71',
+        number: 'AV-2026-000007',
+        invoiceId: INVOICE_ID,
+        invoiceNumber: 'FAC-2026-000042',
+        customerId: USER_ID,
+        organizationId: '',
+        lines: [{ label: 'Séance non conforme', quantity: 1, unitPrice: xof(10000), amount: xof(10000) }],
+        total: xof(10000),
+        reason: 'Réclamation acceptée',
+        issuedBy: 'service:cleaning',
+        issuedAt: '2026-12-02T10:00:00.000Z',
+        appliedToBalance: xof(10000),
+        creditedToWallet: xof(0),
+        walletTransactionId: '',
+        sourceObject: undefined,
+      },
+    ],
+    nextCursor: '',
+  }),
   // Recouvrement (ADR-064).
   listMyCommissionInvoices: () => ({ commissionInvoices: [protoCommissionInvoice], nextCursor: '' }),
   getMyCommissionInvoice: () => ({ commissionInvoice: protoCommissionInvoice }),

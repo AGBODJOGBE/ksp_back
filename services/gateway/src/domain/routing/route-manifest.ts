@@ -4,11 +4,14 @@ import { BILLING_ROUTES } from './billing-routes';
 import { CLEANING_ROUTES } from './cleaning-routes';
 import { NOTIFICATION_ROUTES } from './notification-routes';
 import { DOCUMENT_ROUTES } from './document-routes';
+import { FINANCE_ROUTES } from './finance-routes';
 import { FILE_ROUTES } from './file-routes';
 import { ORGANIZATION_ROUTES } from './organization-routes';
 import { PAYMENT_ROUTES } from './payment-routes';
 import { RECOVERY_ROUTES } from './recovery-routes';
 import { WALLET_ROUTES } from './wallet-routes';
+// Fiche client
+import { CUSTOMER_ROUTES } from './customer-routes';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
@@ -213,6 +216,10 @@ export const ROUTE_MANIFEST = [
   ...FILE_ROUTES,
   ...DOCUMENT_ROUTES,
   ...RECOVERY_ROUTES,
+  // Fiche client
+  ...CUSTOMER_ROUTES,
+  // Finance (ADR-065)
+  ...FINANCE_ROUTES,
 ] as const satisfies readonly RouteDefinition[];
 
 export type OperationId = (typeof ROUTE_MANIFEST)[number]['operationId'];

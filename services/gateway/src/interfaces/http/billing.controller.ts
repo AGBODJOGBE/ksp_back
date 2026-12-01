@@ -115,4 +115,15 @@ export class BillingHttpController {
   getCommissionInvoice(@Param('id') id: unknown) {
     return this.billing.getCommissionInvoice(idFrom(id));
   }
+
+  // --- Finance (ADR-065) : avoirs émis, lecture seule (R-PE-07) --------------------------------
+  @Route('listCreditNotes')
+  listCreditNotes(@Query() query: Query) {
+    const filters = {
+      invoiceId: optionalId(query, 'invoiceId'),
+      customerId: optionalId(query, 'customerId'),
+      organizationId: optionalId(query, 'organizationId'),
+    };
+    return this.billing.listCreditNotes(pageFrom(query), filters);
+  }
 }
