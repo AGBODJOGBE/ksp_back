@@ -51,7 +51,7 @@ describe('déclaration du catalogue au démarrage (R-RB-01)', () => {
     await settle();
     expect(received).toEqual([CLEANING_PERMISSION_CATALOG]);
     expect(logs.log).toEqual([
-      'Catalogue des permissions déclaré à identity (version 1) : 16 permission(s) ajoutée(s), 0 retirée(s), 0 rôle(s) créé(s)',
+      'Catalogue des permissions déclaré à identity (version 2) : 16 permission(s) ajoutée(s), 0 retirée(s), 0 rôle(s) créé(s)',
     ]);
     await jest.advanceTimersByTimeAsync(2 * CATALOG_REGISTRATION_MAX_DELAY_MS);
     expect(received).toHaveLength(1);

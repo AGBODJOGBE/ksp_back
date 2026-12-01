@@ -133,13 +133,19 @@ describe('rôles livrés par défaut (partie 2)', () => {
     }
   });
 
-  it('l’admin Nettoyage a tout le module hors terrain ; la finance voit les montants (rôle sensible)', () => {
+  it('l’admin Nettoyage a tout le module hors terrain ; la finance voit les montants et les dossiers (rôle sensible)', () => {
     const field = ['cleaning.session.perform', 'cleaning.visit.perform'];
     expect([...role('cleaning_admin').permissions].sort()).toEqual(
       codes.filter((code) => !field.includes(code)).sort(),
     );
+    // Rien n'est caché à la finance : montants, demandes, programmes et réclamations (fiche client).
     expect(role('finance_officer')).toMatchObject({
-      permissions: ['cleaning.amounts.read'],
+      permissions: [
+        'cleaning.amounts.read',
+        'cleaning.request.read',
+        'cleaning.program.read',
+        'cleaning.claim.manage',
+      ],
       sensitive: true,
     });
   });
@@ -165,8 +171,8 @@ describe('version du catalogue', () => {
       .slice(0, 16);
     // Après une modification du catalogue : augmenter `version`, puis reporter ici la nouvelle empreinte.
     expect({ version: CATALOG.version, fingerprint }).toEqual({
-      version: 1,
-      fingerprint: 'ffeb0f92dd5025b4',
+      version: 2,
+      fingerprint: '51520f36eb1f5314',
     });
   });
 });

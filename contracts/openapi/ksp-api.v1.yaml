@@ -10137,6 +10137,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -10276,6 +10277,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -10626,6 +10628,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -11451,6 +11454,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -13698,6 +13702,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -13802,6 +13807,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -13864,6 +13870,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -13957,6 +13964,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -14908,6 +14916,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -14998,6 +15007,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -15061,6 +15071,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200
@@ -15136,6 +15147,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 600
@@ -15211,6 +15223,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 600
@@ -15276,6 +15289,7 @@ paths:
       x-ksp-default-roles:
         - cleaning_admin
         - cleaning_supervisor
+        - finance_officer
         - support_agent
         - super_admin
       x-ksp-mfa-max-age: 43200

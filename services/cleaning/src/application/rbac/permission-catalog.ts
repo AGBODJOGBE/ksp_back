@@ -162,9 +162,9 @@ const ROLES: readonly CatalogRole[] = [
   staff(
     'finance_officer',
     'Finance',
-    'Finance : montants, factures, recharges, remboursements',
+    'Finance : montants, factures, recharges, remboursements ; lecture des dossiers du Nettoyage',
     'domain',
-    ['cleaning.amounts.read'],
+    ['cleaning.amounts.read', 'cleaning.request.read', 'cleaning.program.read', 'cleaning.claim.manage'],
     true,
   ),
   staff('support_agent', 'Support', 'Support client : consultation des dossiers, réclamations', 'global', [
@@ -177,7 +177,7 @@ const ROLES: readonly CatalogRole[] = [
 
 export const CLEANING_PERMISSION_CATALOG: PermissionCatalog = {
   service: 'cleaning',
-  version: 1,
+  version: 2,
   permissions: PERMISSIONS,
   roles: ROLES,
 };
