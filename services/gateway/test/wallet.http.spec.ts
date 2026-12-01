@@ -13,6 +13,7 @@ import {
   CREDIT_REQUEST_ID,
   HOLDER_ID,
   protoCreditRequest,
+  protoStatement,
   startWalletStub,
   type WalletServer,
 } from './support/wallet-stub';
@@ -175,6 +176,27 @@ describe('gateway → liens de paiement, reversements, portefeuille', () => {
         page: { limit: 2, cursor: '' },
         account: '',
       });
+    });
+
+    it('relevé : transactionKind donne la sorte complète, y compris crédits de service et retraits', async () => {
+      const line = protoStatement.lines[0]!;
+      const kinds = ['service_credit', 'withdrawal_hold', 'withdrawal_release', 'collection'];
+      wallet.stub.on('listMyStatement', async () => ({
+        statement: {
+          lines: kinds.map((kind, index) => ({
+            ...line,
+            transactionId: `${line.transactionId.slice(0, -1)}${index}`,
+            kind,
+          })),
+          nextCursor: '',
+        },
+      }));
+      const res = await http()
+        .get('/api/v1/wallet/me/statement')
+        .set('Origin', ORIGINS.web)
+        .set('Authorization', `Bearer ${customer}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.map((row: { transactionKind: string }) => row.transactionKind)).toEqual(kinds);
     });
 
     it('back-office : titulaire validé avant l’appel ; réservé à la finance', async () => {

@@ -35268,6 +35268,7 @@ components:
       required:
         - transactionId
         - kind
+        - transactionKind
         - direction
         - amount
         - balanceAfter
@@ -35309,6 +35310,28 @@ components:
             - top_up
             - service_payment
             - refund
+        transactionKind:
+          description: |
+            Sorte complète de l'écriture, liste à jour (préférer ce champ à `kind`, dont l'énumération publiée
+            ne peut plus s'étendre sans rupture). Fonds dus au titulaire : `collection` (encaissement),
+            `payout` (reversement retenu), `payout_release` (reversement en échec : montant rendu),
+            `reversal` (annulation d'un encaissement). Portefeuille prépayé : `top_up` (recharge),
+            `service_payment` (paiement d'un service), `refund` (remboursement), `service_credit` (crédit
+            décidé par un service : geste commercial, réclamation, avoir), `withdrawal_hold` (retrait
+            demandé : montant retenu), `withdrawal_settlement` (retrait versé), `withdrawal_release` (retrait
+            refusé ou en échec : montant rendu).
+          enum:
+            - collection
+            - payout
+            - payout_release
+            - reversal
+            - top_up
+            - service_payment
+            - refund
+            - service_credit
+            - withdrawal_hold
+            - withdrawal_settlement
+            - withdrawal_release
         direction:
           description: '`credit` : en faveur du titulaire.'
           enum:

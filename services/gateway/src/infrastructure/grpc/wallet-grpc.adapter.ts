@@ -133,6 +133,9 @@ export function presentStatement(value: walletV1.StatementPage | undefined) {
       return {
         transactionId: line.transactionId,
         kind: line.kind,
+        // Sorte complète, liste fermée à jour (crédits de service, retraits) : `kind` garde son
+        // énumération publiée, qu'on ne peut plus étendre sans rupture.
+        transactionKind: line.kind,
         direction: line.direction,
         amount: xof(line.amount),
         balanceAfter: xof(line.balanceAfter),
