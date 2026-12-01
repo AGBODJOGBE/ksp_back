@@ -32,6 +32,8 @@ export const LitigationErrors = {
     AppError.notFound('RECOVERY_ASSIGNMENT_NOT_FOUND', 'Cette assignation est introuvable.'),
   noticeNotFound: () =>
     AppError.notFound('RECOVERY_CASE_NOT_FOUND', 'Cette mise en demeure est introuvable.'),
+  /** Pièce inconnue ou d'un autre dossier. */
+  documentNotFound: () => AppError.notFound('RECOVERY_CASE_NOT_FOUND', 'Cette pièce est introuvable.'),
   approvalRequired: (message: string) =>
     AppError.precondition('RECOVERY_CREDITOR_APPROVAL_REQUIRED', message),
 } as const;

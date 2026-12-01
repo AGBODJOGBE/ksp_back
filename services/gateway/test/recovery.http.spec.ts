@@ -251,6 +251,92 @@ describe('gateway → recovery', () => {
       expect(assign.body.error.code).toBe('GATEWAY_MFA_REQUIRED');
       expect(recovery.stub.calls.map((call) => call.method)).toEqual(['suggestPartners']);
     });
+
+    it('pièce montrée au partenaire : juriste, double authentification récente, chemin rangé dans la demande', async () => {
+      const DOCUMENT = '0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d7002';
+      const url = `${CASE}/documents/${DOCUMENT}/partner-visibility`;
+      const http = () => request(app.getHttpServer());
+      for (const roles of [['legal_officer'], ['recovery_admin'], ['super_admin']]) {
+        const res = await backoffice(http().post(url), await staff(roles)).send({ visible: false });
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({ id: RECOVERY_ID, visibleToPartner: true, visibleToDebtor: true });
+      }
+      expect(recovery.stub.last('setDocumentPartnerVisibility')?.request).toEqual({
+        caseId: RECOVERY_ID,
+        caseDocumentId: DOCUMENT,
+        visible: false,
+      });
+      const refusals: [string, unknown, string, number, string][] = [
+        // La finance et le chargé ne choisissent pas les pièces du partenaire.
+        ['finance_officer', { visible: true }, url, 403, 'GATEWAY_FORBIDDEN'],
+        ['recovery_agent', { visible: true }, url, 403, 'GATEWAY_FORBIDDEN'],
+        ['legal_officer', { visible: 'oui' }, url, 400, 'GATEWAY_VALIDATION_FAILED'],
+        ['legal_officer', {}, url, 400, 'GATEWAY_VALIDATION_FAILED'],
+        [
+          'legal_officer',
+          { visible: true },
+          `${CASE}/documents/pas-un-uuid/partner-visibility`,
+          400,
+          'GATEWAY_VALIDATION_FAILED',
+        ],
+      ];
+      for (const [role, body, path, status, code] of refusals) {
+        const res = await backoffice(http().post(path), await staff([role])).send(body as object);
+        expect(res.status).toBe(status);
+        expect(res.body.error.code).toBe(code);
+      }
+      const stale = await backoffice(http().post(url), await staff(['legal_officer'], 20 * 60)).send({
+        visible: true,
+      });
+      expect(stale.status).toBe(403);
+      expect(stale.body.error.code).toBe('GATEWAY_MFA_REQUIRED');
+      expect(recovery.stub.calls).toHaveLength(3);
+    });
+
+    it('reste des provisions rendu : finance, clé d’idempotence et jour transmis, réponse au contrat', async () => {
+      const url = `${CASE}/provision-refunds`;
+      const body = {
+        amount: { amount: 25000, currency: 'XOF' },
+        reference: 'VIR-2026-0311',
+        refundedOn: '2026-12-15',
+      };
+      const http = () => request(app.getHttpServer());
+      const res = await backoffice(http().post(url), await staff(['finance_officer']))
+        .set('Idempotency-Key', 'cle-0192f1c4-0005')
+        .send(body);
+      expect(res.status).toBe(200);
+      expect(recovery.stub.last('recordProvisionRefund')?.request).toEqual({
+        caseId: RECOVERY_ID,
+        idempotencyKey: 'cle-0192f1c4-0005',
+        ...body,
+        note: '',
+      });
+      expect(res.body).toMatchObject({
+        refund: { id: RECOVERY_ID, refundedOn: '2026-12-15', recordedBy: { type: 'staff' } },
+        provisions: [{ status: 'paid', refunded: { currency: 'XOF' } }],
+        remainder: { currency: 'XOF' },
+      });
+      const refusals: [string[], number, string, Record<string, unknown>, boolean][] = [
+        // Le juriste et l'administrateur du recouvrement ne tracent pas les remboursements.
+        [['legal_officer'], 403, 'GATEWAY_FORBIDDEN', body, true],
+        [['recovery_admin'], 403, 'GATEWAY_FORBIDDEN', body, true],
+        [['finance_officer'], 400, 'GATEWAY_VALIDATION_FAILED', body, false],
+        [['finance_officer'], 400, 'GATEWAY_VALIDATION_FAILED', { ...body, refundedOn: '15/12/2026' }, true],
+        [['finance_officer'], 400, 'GATEWAY_VALIDATION_FAILED', { ...body, walletEntry: true }, true],
+      ];
+      for (const [roles, status, code, payload, withKey] of refusals) {
+        const req = backoffice(http().post(url), await staff(roles));
+        const res = await (withKey ? req.set('Idempotency-Key', 'cle-0192f1c4-0006') : req).send(payload);
+        expect(res.status).toBe(status);
+        expect(res.body.error.code).toBe(code);
+      }
+      const stale = await backoffice(http().post(url), await staff(['super_admin'], 20 * 60))
+        .set('Idempotency-Key', 'cle-0192f1c4-0007')
+        .send(body);
+      expect(stale.status).toBe(403);
+      expect(stale.body.error.code).toBe('GATEWAY_MFA_REQUIRED');
+      expect(recovery.stub.calls).toHaveLength(1);
+    });
   });
 
   it('service recovery absent : 503 comme pour un service indisponible', async () => {

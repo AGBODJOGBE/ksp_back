@@ -11,6 +11,7 @@ import {
   ListMyAssignmentsUseCase,
   RecordLegalActUseCase,
 } from './partner-access.use-cases';
+import { SetDocumentPartnerVisibilityUseCase } from './partner-documents.use-cases';
 import {
   CreatePartnerUseCase,
   GetPartnerUseCase,
@@ -18,11 +19,13 @@ import {
   SuggestPartnersUseCase,
   UpdatePartnerUseCase,
 } from './partners.use-cases';
+import { RecordProvisionRefundUseCase } from './provision-refunds.use-cases';
 
 /**
  * Cas d'usage du contentieux (lot R5) : arrêt et clôture, mise en demeure, devis des étapes payantes,
- * partenaires (référentiel, propositions, assignation, retrait), accès du partenaire (dossiers, actes,
- * encaissements), journal de preuve exporté et tâche planifiée. Les réponses du créancier aux devis
+ * partenaires (référentiel, propositions, assignation, retrait, pièces montrées pièce par pièce),
+ * accès du partenaire (dossiers, actes, encaissements), reste des provisions rendu par la finance,
+ * journal de preuve exporté et tâche planifiée. Les réponses du créancier aux devis
  * passent par AnswerDecision (lot R4), qui les confie à `EscalationDecisionsService`.
  */
 export function createLitigationUseCases(deps: LitigationDeps) {
@@ -35,6 +38,8 @@ export function createLitigationUseCases(deps: LitigationDeps) {
     suggestPartners: new SuggestPartnersUseCase(deps),
     assignPartner: new AssignPartnerUseCase(deps),
     withdrawPartner: new WithdrawPartnerUseCase(deps),
+    setDocumentPartnerVisibility: new SetDocumentPartnerVisibilityUseCase(deps),
+    recordProvisionRefund: new RecordProvisionRefundUseCase(deps),
     exportCaseJournal: new ExportCaseJournalUseCase(deps),
     listPartners: new ListPartnersUseCase(deps),
     getPartner: new GetPartnerUseCase(deps),
