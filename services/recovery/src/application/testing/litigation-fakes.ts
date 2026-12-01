@@ -17,6 +17,7 @@ import {
   type PartnerRecord,
   type PartnerStats,
   type ProvisionRecord,
+  type ProvisionRefundRecord,
 } from '../litigation/litigation.ports';
 import { type MemoryAmicableStore } from './amicable-fakes';
 import { type MemoryCaseRepository } from './case-fakes';
@@ -50,6 +51,7 @@ export class MemoryLitigationStore implements LitigationStore {
   readonly noticeRows = new Map<string, NoticeRecord>();
   readonly quoteRows = new Map<string, FeeQuoteRecord>();
   readonly provisionRows = new Map<string, ProvisionRecord>();
+  readonly provisionRefundRows = new Map<string, ProvisionRefundRecord>();
   readonly partnerAudit: PartnerAudit[] = [];
   /** Écritures concurrentes simulées : les prochaines rendent `stale`. */
   staleCommits = 0;
@@ -85,6 +87,21 @@ export class MemoryLitigationStore implements LitigationStore {
           : current?.consumed === write.expected;
       }) &&
       litigation.acts.every((act) => !this.actRows.has(act.id)) &&
+      litigation.provisionRefunds.every(
+        (refund) =>
+          !this.provisionRefundRows.has(refund.id) &&
+          ![...this.provisionRefundRows.values()].some(
+            (other) =>
+              other.recordedBy === refund.recordedBy && other.idempotencyKey === refund.idempotencyKey,
+          ),
+      ) &&
+      litigation.documentVisibility.every((write) =>
+        [...this.cases.cases.values()].some((record) =>
+          record.documents.some(
+            (document) => document.id === write.documentId && document.visibleToPartner !== write.visible,
+          ),
+        ),
+      ) &&
       litigation.assignments.every(
         ({ row }) =>
           row.status !== 'active' ||
@@ -122,9 +139,12 @@ export class MemoryLitigationStore implements LitigationStore {
     for (const { row } of litigation.feeQuotes) this.quoteRows.set(row.id, clone(row));
     for (const { row } of litigation.provisions) this.provisionRows.set(row.id, clone(row));
     for (const { row } of litigation.decisions) this.amicable.decisionRows.set(row.id, clone(row));
+    for (const refund of litigation.provisionRefunds) this.provisionRefundRows.set(refund.id, clone(refund));
     for (const record of this.cases.cases.values()) {
       for (const document of record.documents) {
         if (litigation.partnerDocuments.includes(document.id)) document.visibleToPartner = true;
+        const visibility = litigation.documentVisibility.find((write) => write.documentId === document.id);
+        if (visibility) document.visibleToPartner = visibility.visible;
       }
     }
     return 'saved';
@@ -242,6 +262,13 @@ export class MemoryLitigationStore implements LitigationStore {
         .filter((provision) => provision.caseId === caseId)
         .sort((a, b) => a.paidAt.getTime() - b.paidAt.getTime()),
     );
+  }
+
+  async provisionRefundByKey(recordedBy: string, key: string) {
+    const refund = [...this.provisionRefundRows.values()].find(
+      (candidate) => candidate.recordedBy === recordedBy && candidate.idempotencyKey === key,
+    );
+    return clone(refund ?? null);
   }
 
   async evidenceLog(caseId: string) {

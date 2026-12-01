@@ -156,6 +156,8 @@ export interface CaseDocument {
   addedAt: string;
   /** Montré au débiteur dans son espace (choisi par KSP). */
   visibleToDebtor: boolean;
+  /** Montrée au partenaire assigné (R-AR-02), posé pièce par pièce par le juriste. */
+  visibleToPartner: boolean;
 }
 
 export interface Installment {
@@ -344,6 +346,8 @@ export interface Provision {
   /** "paid", "settled" (rapprochée avec les honoraires), "refunded" (reste rendu au créancier). */
   status: string;
   paidAt: string;
+  /** Part du reste rendue au créancier par la finance. */
+  refunded?: Money | undefined;
 }
 
 export interface CaseFee {
@@ -1543,6 +1547,17 @@ export interface WithdrawPartnerResponse {
   assignment?: PartnerAssignment | undefined;
 }
 
+export interface SetDocumentPartnerVisibilityRequest {
+  caseId: string;
+  /** Pièce du dossier (CaseDocument.id). */
+  caseDocumentId: string;
+  visible: boolean;
+}
+
+export interface SetDocumentPartnerVisibilityResponse {
+  document?: CaseDocument | undefined;
+}
+
 export interface OfflinePayment {
   id: string;
   caseId: string;
@@ -1622,6 +1637,39 @@ export interface RecordOverpaymentRefundRequest {
 
 export interface RecordOverpaymentRefundResponse {
   case?: RecoveryCase | undefined;
+}
+
+export interface RecordProvisionRefundRequest {
+  caseId: string;
+  idempotencyKey: string;
+  amount?:
+    | Money
+    | undefined;
+  /** Référence du virement ou du transfert fait par la finance. */
+  reference: string;
+  /** Jour du remboursement "AAAA-MM-JJ" (heure du Bénin), au plus aujourd'hui. */
+  refundedOn: string;
+  note: string;
+}
+
+export interface ProvisionRefund {
+  id: string;
+  amount?: Money | undefined;
+  reference: string;
+  refundedOn: string;
+  note: string;
+  recordedBy?: Actor | undefined;
+  recordedAt: string;
+}
+
+export interface RecordProvisionRefundResponse {
+  refund?:
+    | ProvisionRefund
+    | undefined;
+  /** Provisions du dossier après le remboursement, de la plus ancienne à la plus récente. */
+  provisions: Provision[];
+  /** Reste encore à rendre au créancier. */
+  remainder?: Money | undefined;
 }
 
 export interface CloseCaseRequest {
@@ -2719,6 +2767,17 @@ export interface RecoveryAdminServiceClient {
   withdrawPartner(request: WithdrawPartnerRequest, metadata?: Metadata): Observable<WithdrawPartnerResponse>;
 
   /**
+   * Pièce du dossier rendue visible du partenaire, ou cachée, pièce par pièce par le juriste (R-AR-02,
+   * ADR-060 point 13) : le partenaire assigné la voit, ou ne la voit plus, aussitôt (GetMyAssignment).
+   * Pièce inconnue : RECOVERY_CASE_NOT_FOUND. Rejouée dans le même état : la pièce telle quelle.
+   */
+
+  setDocumentPartnerVisibility(
+    request: SetDocumentPartnerVisibilityRequest,
+    metadata?: Metadata,
+  ): Observable<SetDocumentPartnerVisibilityResponse>;
+
+  /**
    * Paiement hors ligne (espèces, virement) ou encaissement déclaré par un partenaire : saisi par
    * une personne, validé par une autre (R-EN-01, R-AR-03).
    */
@@ -2749,6 +2808,18 @@ export interface RecoveryAdminServiceClient {
     request: RecordOverpaymentRefundRequest,
     metadata?: Metadata,
   ): Observable<RecordOverpaymentRefundResponse>;
+
+  /**
+   * Reste des provisions rendu à la main au créancier par la finance (ADR-060, point 10), une fois le
+   * dossier clos : jamais plus que le reste (provisions débitées moins les frais des actes, moins ce
+   * qui est déjà rendu), sinon RECOVERY_PAYMENT_AMOUNT_INVALID (details.due). Le dossier trace le
+   * remboursement ; rien n'est écrit chez wallet.
+   */
+
+  recordProvisionRefund(
+    request: RecordProvisionRefundRequest,
+    metadata?: Metadata,
+  ): Observable<RecordProvisionRefundResponse>;
 
   closeCase(request: CloseCaseRequest, metadata?: Metadata): Observable<CloseCaseResponse>;
 
@@ -2959,6 +3030,20 @@ export interface RecoveryAdminServiceController {
   ): Promise<WithdrawPartnerResponse> | Observable<WithdrawPartnerResponse> | WithdrawPartnerResponse;
 
   /**
+   * Pièce du dossier rendue visible du partenaire, ou cachée, pièce par pièce par le juriste (R-AR-02,
+   * ADR-060 point 13) : le partenaire assigné la voit, ou ne la voit plus, aussitôt (GetMyAssignment).
+   * Pièce inconnue : RECOVERY_CASE_NOT_FOUND. Rejouée dans le même état : la pièce telle quelle.
+   */
+
+  setDocumentPartnerVisibility(
+    request: SetDocumentPartnerVisibilityRequest,
+    metadata?: Metadata,
+  ):
+    | Promise<SetDocumentPartnerVisibilityResponse>
+    | Observable<SetDocumentPartnerVisibilityResponse>
+    | SetDocumentPartnerVisibilityResponse;
+
+  /**
    * Paiement hors ligne (espèces, virement) ou encaissement déclaré par un partenaire : saisi par
    * une personne, validé par une autre (R-EN-01, R-AR-03).
    */
@@ -2992,6 +3077,18 @@ export interface RecoveryAdminServiceController {
     | Promise<RecordOverpaymentRefundResponse>
     | Observable<RecordOverpaymentRefundResponse>
     | RecordOverpaymentRefundResponse;
+
+  /**
+   * Reste des provisions rendu à la main au créancier par la finance (ADR-060, point 10), une fois le
+   * dossier clos : jamais plus que le reste (provisions débitées moins les frais des actes, moins ce
+   * qui est déjà rendu), sinon RECOVERY_PAYMENT_AMOUNT_INVALID (details.due). Le dossier trace le
+   * remboursement ; rien n'est écrit chez wallet.
+   */
+
+  recordProvisionRefund(
+    request: RecordProvisionRefundRequest,
+    metadata?: Metadata,
+  ): Promise<RecordProvisionRefundResponse> | Observable<RecordProvisionRefundResponse> | RecordProvisionRefundResponse;
 
   closeCase(
     request: CloseCaseRequest,
@@ -3125,11 +3222,13 @@ export function RecoveryAdminServiceControllerMethods() {
       "suggestPartners",
       "assignPartner",
       "withdrawPartner",
+      "setDocumentPartnerVisibility",
       "recordOfflinePayment",
       "listOfflinePayments",
       "approveOfflinePayment",
       "rejectOfflinePayment",
       "recordOverpaymentRefund",
+      "recordProvisionRefund",
       "closeCase",
       "exportCaseJournal",
       "listPartners",

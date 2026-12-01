@@ -191,6 +191,7 @@ model RecoveryCase {
   refunds          OverpaymentRefund[]
   statements       Statement[]
   feeQuotes        FeeQuote[]
+  provisionRefunds ProvisionRefund[]
 
   @@unique([creditorType, creditorId, idempotencyKey])
   @@index([creditorType, creditorId, status])
@@ -898,6 +899,26 @@ model OverpaymentRefund {
   @@unique([recordedBy, idempotencyKey])
   @@index([caseId])
   @@map("overpayment_refunds")
+}
+
+/// Reste des provisions rendu à la main au créancier par la finance (ADR-060, point 10) : référence du
+/// virement, jour du remboursement ; idempotent par (auteur, clé). Aucune écriture chez wallet.
+model ProvisionRefund {
+  id             String   @id @db.Uuid
+  caseId         String   @map("case_id") @db.Uuid
+  amount         Int
+  reference      String
+  refundedOn     DateTime @map("refunded_on") @db.Date
+  note           String?
+  recordedBy     String   @map("recorded_by") @db.Uuid
+  idempotencyKey String   @map("idempotency_key")
+  recordedAt     DateTime @map("recorded_at") @db.Timestamptz(3)
+
+  case RecoveryCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@unique([recordedBy, idempotencyKey])
+  @@index([caseId])
+  @@map("provision_refunds")
 }
 
 /// Relevé mensuel d'un dossier (R-CO-05, ADR-060 point 11) : encaissements crédités au créancier pendant

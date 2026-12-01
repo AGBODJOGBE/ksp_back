@@ -19,6 +19,7 @@ import {
   type PartnerRecord,
   type PartnerStats,
   type ProvisionRecord,
+  type ProvisionRefundRecord,
 } from '../../application/litigation/litigation.ports';
 import { type PersonalData } from '../../application/ports';
 import {
@@ -60,6 +61,7 @@ type ActRow = Prisma.LegalActGetPayload<object>;
 type NoticeRow = Prisma.NoticeGetPayload<object>;
 type QuoteRow = Prisma.FeeQuoteGetPayload<object>;
 type ProvisionRow = Prisma.ProvisionGetPayload<object>;
+type ProvisionRefundRow = Prisma.ProvisionRefundGetPayload<object>;
 
 /** Contexte du chiffrement des coordonnées professionnelles d'un partenaire (ADR-063). */
 const partnerContactsContext = (partnerId: string) => `partners.contacts:${partnerId}`;
@@ -148,9 +150,24 @@ function provisionOf(row: ProvisionRow): ProvisionRecord {
     decisionId: row.decisionId,
     amount: row.amount,
     consumed: row.consumedAmount,
+    refunded: row.refundedAmount,
     status: row.status as ProvisionRecord['status'],
     debitTransactionId: row.debitReference ?? '',
     paidAt: row.paidAt ?? row.createdAt,
+  };
+}
+
+function provisionRefundOf(row: ProvisionRefundRow): ProvisionRefundRecord {
+  return {
+    id: row.id,
+    caseId: row.caseId,
+    amount: row.amount,
+    reference: row.reference,
+    refundedOn: fromDateColumn(row.refundedOn)!,
+    note: row.note,
+    recordedBy: row.recordedBy,
+    idempotencyKey: row.idempotencyKey,
+    recordedAt: row.recordedAt,
   };
 }
 
@@ -319,13 +336,14 @@ export class PrismaLitigationStore implements LitigationStore {
             debitReference: row.debitTransactionId,
             paidAt: row.paidAt,
             consumedAmount: row.consumed,
+            refundedAmount: row.refunded,
           },
         });
       } else {
         expectOne(
           await tx.provision.updateMany({
             where: { id: row.id, consumedAmount: Number(expected) },
-            data: { consumedAmount: row.consumed, status: row.status },
+            data: { consumedAmount: row.consumed, refundedAmount: row.refunded, status: row.status },
           }),
         );
       }
@@ -360,6 +378,30 @@ export class PrismaLitigationStore implements LitigationStore {
       await tx.caseDocument.updateMany({
         where: { id: { in: [...rows.partnerDocuments] } },
         data: { visibleToPartner: true },
+      });
+    }
+    // Pièce par pièce, depuis l'état lu : un changement concurrent annule l'action.
+    for (const { documentId, visible } of rows.documentVisibility) {
+      expectOne(
+        await tx.caseDocument.updateMany({
+          where: { id: documentId, visibleToPartner: !visible },
+          data: { visibleToPartner: visible },
+        }),
+      );
+    }
+    if (rows.provisionRefunds.length > 0) {
+      await tx.provisionRefund.createMany({
+        data: rows.provisionRefunds.map((refund) => ({
+          id: refund.id,
+          caseId: refund.caseId,
+          amount: refund.amount,
+          reference: refund.reference,
+          refundedOn: toDateColumn(refund.refundedOn)!,
+          note: refund.note,
+          recordedBy: refund.recordedBy,
+          idempotencyKey: refund.idempotencyKey,
+          recordedAt: refund.recordedAt,
+        })),
       });
     }
   }
@@ -592,6 +634,13 @@ export class PrismaLitigationStore implements LitigationStore {
       orderBy: [{ paidAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
     });
     return rows.map(provisionOf);
+  }
+
+  async provisionRefundByKey(recordedBy: string, key: string) {
+    const row = await this.prisma.provisionRefund.findUnique({
+      where: { recordedBy_idempotencyKey: { recordedBy, idempotencyKey: key } },
+    });
+    return row ? provisionRefundOf(row) : null;
   }
 
   async evidenceLog(caseId: string) {

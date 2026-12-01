@@ -388,6 +388,7 @@ export class EscalationDecisionsService implements EscalationDecisions {
       decisionId: decision.id,
       amount: quote.provision,
       consumed: 0,
+      refunded: 0,
       status: 'paid',
       debitTransactionId: debit.transactionId,
       paidAt: now,

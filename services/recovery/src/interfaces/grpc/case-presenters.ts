@@ -116,6 +116,7 @@ export function presentDocument(document: CaseDocumentData, authorName = ''): re
     addedBy: actorOf(document.addedBy, authorName),
     addedAt: iso(document.addedAt),
     visibleToDebtor: document.visibleToDebtor,
+    visibleToPartner: document.visibleToPartner,
   };
 }
 

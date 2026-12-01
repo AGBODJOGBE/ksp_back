@@ -127,6 +127,40 @@ export function consumeProvisions(
   return { provisions: next, overrun: left };
 }
 
+/** Provision débitée et la part de son reste déjà rendue au créancier. */
+export interface ProvisionRefundBalance {
+  id: string;
+  amount: number;
+  refunded: number;
+}
+
+/**
+ * Reste de chaque provision, à rendre au créancier (ADR-060, point 10) : les frais des actes sont
+ * imputés sur les provisions débitées, la plus ancienne d'abord (une provision complémentaire couvre
+ * donc un dépassement antérieur), puis ce qui est déjà rendu est retiré.
+ */
+export function provisionsLeft(
+  provisions: readonly ProvisionRefundBalance[],
+  actCosts: number,
+): { id: string; used: number; left: number }[] {
+  let costs = actCosts;
+  return provisions.map((provision) => {
+    const used = Math.min(provision.amount, Math.max(0, costs));
+    costs -= used;
+    return { id: provision.id, used, left: Math.max(0, provision.amount - used - provision.refunded) };
+  });
+}
+
+/** Remboursement réparti sur le reste des provisions, la plus ancienne d'abord. */
+export function allocateRefund(left: readonly number[], amount: number): number[] {
+  let rest = amount;
+  return left.map((available) => {
+    const taken = Math.min(available, rest);
+    rest -= taken;
+    return taken;
+  });
+}
+
 /** Types d'actes des partenaires (contrat `LegalAct.type`). */
 export type LegalActType =
   | 'summons_to_pay'

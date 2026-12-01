@@ -228,6 +228,10 @@ service RecoveryAdminService {
   rpc SuggestPartners(SuggestPartnersRequest) returns (SuggestPartnersResponse);
   rpc AssignPartner(AssignPartnerRequest) returns (AssignPartnerResponse);
   rpc WithdrawPartner(WithdrawPartnerRequest) returns (WithdrawPartnerResponse);
+  // Pièce du dossier rendue visible du partenaire, ou cachée, pièce par pièce par le juriste (R-AR-02,
+  // ADR-060 point 13) : le partenaire assigné la voit, ou ne la voit plus, aussitôt (GetMyAssignment).
+  // Pièce inconnue : RECOVERY_CASE_NOT_FOUND. Rejouée dans le même état : la pièce telle quelle.
+  rpc SetDocumentPartnerVisibility(SetDocumentPartnerVisibilityRequest) returns (SetDocumentPartnerVisibilityResponse);
   // Paiement hors ligne (espèces, virement) ou encaissement déclaré par un partenaire : saisi par
   // une personne, validé par une autre (R-EN-01, R-AR-03).
   rpc RecordOfflinePayment(RecordOfflinePaymentRequest) returns (RecordOfflinePaymentResponse);
@@ -236,6 +240,11 @@ service RecoveryAdminService {
   rpc RejectOfflinePayment(RejectOfflinePaymentRequest) returns (RejectOfflinePaymentResponse);
   // Trop-perçu remboursé à la main par la finance (ADR-060) : référence du virement.
   rpc RecordOverpaymentRefund(RecordOverpaymentRefundRequest) returns (RecordOverpaymentRefundResponse);
+  // Reste des provisions rendu à la main au créancier par la finance (ADR-060, point 10), une fois le
+  // dossier clos : jamais plus que le reste (provisions débitées moins les frais des actes, moins ce
+  // qui est déjà rendu), sinon RECOVERY_PAYMENT_AMOUNT_INVALID (details.due). Le dossier trace le
+  // remboursement ; rien n'est écrit chez wallet.
+  rpc RecordProvisionRefund(RecordProvisionRefundRequest) returns (RecordProvisionRefundResponse);
   rpc CloseCase(CloseCaseRequest) returns (CloseCaseResponse);
   // Journal de preuve en PDF (R-PR-08), pour l'huissier, l'avocat ou le juge.
   rpc ExportCaseJournal(ExportCaseJournalRequest) returns (ExportCaseJournalResponse);
@@ -398,6 +407,8 @@ message CaseDocument {
   string added_at = 7;
   // Montré au débiteur dans son espace (choisi par KSP).
   bool visible_to_debtor = 8;
+  // Montrée au partenaire assigné (R-AR-02), posé pièce par pièce par le juriste.
+  bool visible_to_partner = 9;
 }
 
 message Installment {
@@ -568,6 +579,8 @@ message Provision {
   // "paid", "settled" (rapprochée avec les honoraires), "refunded" (reste rendu au créancier).
   string status = 5;
   string paid_at = 6;
+  // Part du reste rendue au créancier par la finance.
+  ksp.common.v1.Money refunded = 7;
 }
 
 message CaseFee {
@@ -1700,6 +1713,17 @@ message WithdrawPartnerResponse {
   PartnerAssignment assignment = 1;
 }
 
+message SetDocumentPartnerVisibilityRequest {
+  string case_id = 1;
+  // Pièce du dossier (CaseDocument.id).
+  string case_document_id = 2;
+  bool visible = 3;
+}
+
+message SetDocumentPartnerVisibilityResponse {
+  CaseDocument document = 1;
+}
+
 message OfflinePayment {
   string id = 1;
   string case_id = 2;
@@ -1777,6 +1801,35 @@ message RecordOverpaymentRefundRequest {
 
 message RecordOverpaymentRefundResponse {
   RecoveryCase case = 1;
+}
+
+message RecordProvisionRefundRequest {
+  string case_id = 1;
+  string idempotency_key = 2;
+  ksp.common.v1.Money amount = 3;
+  // Référence du virement ou du transfert fait par la finance.
+  string reference = 4;
+  // Jour du remboursement "AAAA-MM-JJ" (heure du Bénin), au plus aujourd'hui.
+  string refunded_on = 5;
+  string note = 6;
+}
+
+message ProvisionRefund {
+  string id = 1;
+  ksp.common.v1.Money amount = 2;
+  string reference = 3;
+  string refunded_on = 4;
+  string note = 5;
+  Actor recorded_by = 6;
+  string recorded_at = 7;
+}
+
+message RecordProvisionRefundResponse {
+  ProvisionRefund refund = 1;
+  // Provisions du dossier après le remboursement, de la plus ancienne à la plus récente.
+  repeated Provision provisions = 2;
+  // Reste encore à rendre au créancier.
+  ksp.common.v1.Money remainder = 3;
 }
 
 message CloseCaseRequest {

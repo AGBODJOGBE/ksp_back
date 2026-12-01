@@ -213,6 +213,18 @@ export class RecoveryAdminHttpController {
     });
   }
 
+  @Route('recoveryAdminSetDocumentPartnerVisibility')
+  setDocumentPartnerVisibility(
+    @Param('id') id: unknown,
+    @Param('document') document: unknown,
+    @Body() body: unknown,
+  ) {
+    return this.recovery.call('recoveryAdminSetDocumentPartnerVisibility', {
+      params: { id: idFrom(id), document: idFrom(document) },
+      body: parseBody(requestBodies.recoveryAdminSetDocumentPartnerVisibility, body),
+    });
+  }
+
   @Route('recoveryAdminRecordOfflinePayment')
   recordOfflinePayment(
     @Param('id') id: unknown,
@@ -255,6 +267,19 @@ export class RecoveryAdminHttpController {
     return this.recovery.call('recoveryAdminRecordOverpaymentRefund', {
       params: { id: idFrom(id) },
       body: parseBody(requestBodies.recoveryAdminRecordOverpaymentRefund, body),
+      idempotencyKey: keyFrom(key),
+    });
+  }
+
+  @Route('recoveryAdminRecordProvisionRefund')
+  recordProvisionRefund(
+    @Param('id') id: unknown,
+    @Body() body: unknown,
+    @Headers('idempotency-key') key: unknown,
+  ) {
+    return this.recovery.call('recoveryAdminRecordProvisionRefund', {
+      params: { id: idFrom(id) },
+      body: parseBody(requestBodies.recoveryAdminRecordProvisionRefund, body),
       idempotencyKey: keyFrom(key),
     });
   }
