@@ -63,6 +63,14 @@ export const configSchema = baseServiceConfigSchema
     WALLET_DEBIT_RECONCILE_INTERVAL_MS: z.coerce.number().int().min(0).default(600_000),
     /** Transmission planifiée des reversements en attente (1 minute) ; 0 : désactivée. */
     WALLET_PAYOUT_SUBMIT_INTERVAL_MS: z.coerce.number().int().min(0).default(60_000),
+    // --- Finance (ADR-065) ---------------------------------------------------------------------
+    /** Adresse gRPC d'identity : déclaration du catalogue des permissions (RegisterCatalog). */
+    IDENTITY_GRPC_URL: z.string().min(1).default('localhost:50051'),
+    /**
+     * Déclaration du catalogue des permissions à identity au démarrage : attente avant le deuxième
+     * essai, en ms, doublée à chaque échec (10 minutes au plus) ; 0 = déclaration désactivée.
+     */
+    WALLET_CATALOG_REGISTRATION_RETRY_MS: z.coerce.number().int().min(0).max(600_000).default(5_000),
   })
   .superRefine((cfg, ctx) => {
     if (cfg.WALLET_TOP_UP_MIN > cfg.WALLET_TOP_UP_MAX) {

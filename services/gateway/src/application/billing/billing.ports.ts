@@ -49,4 +49,13 @@ export interface BillingApi {
   listMyFeeReceipts(page: Page, caseId: string | undefined): Promise<Json>;
   listCommissionInvoices(page: Page, filters: CommissionInvoiceFilters): Promise<Json>;
   getCommissionInvoice(id: string): Promise<Json>;
+  // Finance (ADR-065) : avoirs émis, les plus récents d'abord (R-PE-07).
+  listCreditNotes(
+    page: Page,
+    filters: {
+      invoiceId?: string | undefined;
+      customerId?: string | undefined;
+      organizationId?: string | undefined;
+    },
+  ): Promise<Json>;
 }

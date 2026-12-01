@@ -2,6 +2,7 @@ import {
   CancelInvoiceUseCase,
   IssueAdminCreditNoteUseCase,
   IssueCreditNoteUseCase,
+  ListCreditNotesUseCase,
   ListInvoiceCreditNotesUseCase,
 } from './credit-notes.use-cases';
 import {
@@ -25,6 +26,7 @@ export function createMonthlyUseCases(deps: MonthlyBillingDeps) {
     issueCreditNote: new IssueCreditNoteUseCase(deps),
     issueAdminCreditNote: new IssueAdminCreditNoteUseCase(deps),
     listInvoiceCreditNotes: new ListInvoiceCreditNotesUseCase(deps),
+    listCreditNotes: new ListCreditNotesUseCase(deps),
     cancelInvoice: new CancelInvoiceUseCase(deps),
     settleInvoiceFromWalletCredit: new SettleInvoiceFromWalletCreditUseCase(deps),
   };

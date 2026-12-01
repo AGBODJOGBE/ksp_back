@@ -1,7 +1,7 @@
 import { type CreditNote } from '../../domain/credit-note';
 import { type Invoice } from '../../domain/invoice';
 import { type BillableSession, type BillingMonth } from '../../domain/monthly-invoice';
-import { type BillingDeps, type OutboxMessage } from '../ports';
+import { type BillingDeps, type OutboxMessage, type PageRequest, type PageResult } from '../ports';
 
 /**
  * Ports du lot F : facture mensuelle des organisations, relances, avoirs, annulation, règlement
@@ -64,6 +64,8 @@ export interface MonthlyInvoiceRepository {
   /** Avoir déjà émis par cet émetteur avec cette clé, ou null. */
   findCreditNoteByKey(issuedBy: string, idempotencyKey: string): Promise<CreditNote | null>;
   listCreditNotes(invoiceId: string): Promise<CreditNote[]>;
+  /** Avoirs de toutes les factures, les plus récents d'abord ; filtres facultatifs et cumulés. */
+  searchCreditNotes(filter: CreditNoteFilter, page: PageRequest): Promise<PageResult<CreditNote>>;
   /**
    * Enregistre l'avoir (numéro tiré du compteur de l'année d'émission) et l'état de la facture
    * (contrôle de version), puis les événements. Version changée : `conflict`, rien n'est écrit.
@@ -101,4 +103,11 @@ export interface WalletCredits {
 export interface MonthlyBillingDeps extends BillingDeps {
   monthly: MonthlyInvoiceRepository;
   walletCredits: WalletCredits;
+}
+
+/** Filtres de la liste des avoirs (BillingAdminService.ListCreditNotes), tous facultatifs. */
+export interface CreditNoteFilter {
+  invoiceId?: string;
+  customerId?: string;
+  organizationId?: string;
 }

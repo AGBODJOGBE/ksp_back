@@ -37,3 +37,4 @@ export * from './messaging/rabbitmq/topology';
 export * from './messaging/sql-stores';
 export * from './phone/phone';
 export * from './telemetry/telemetry';
+export * from './rbac/permission-catalog';

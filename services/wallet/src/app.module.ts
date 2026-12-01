@@ -1,7 +1,8 @@
-import { billingV1, cleaningV1, paymentV1 } from '@ksp/contracts';
+import { billingV1, cleaningV1, identityV1, paymentV1 } from '@ksp/contracts';
 import {
   GrpcCaller,
   grpcClientOptions,
+  IdentityPermissionCatalog,
   PlatformModule,
   SERVICE_TOKEN_PROVIDER,
   type ServiceTokenProvider,
@@ -33,10 +34,20 @@ import {
 } from './interfaces/grpc/wallet.controllers';
 import { PayoutEventsConsumer } from './interfaces/messaging/payout-events.consumer';
 import { PrepaidEventsConsumer } from './interfaces/messaging/prepaid-events.consumer';
+// --- Finance (ADR-065) ---------------------------------------------------------------------------
+import { createFinanceUseCases, WALLET_FINANCE_USE_CASES } from './application/finance.use-cases';
+import {
+  CATALOG_REGISTRATION_RETRY_MS,
+  PERMISSION_CATALOG_REGISTRY,
+  PermissionCatalogRegistrationService,
+} from './infrastructure/identity/permission-catalog-registration.service';
+import { PrismaFinanceLedger } from './infrastructure/persistence/prisma-finance-ledger';
+import { WalletFinanceGrpcController } from './interfaces/grpc/wallet-finance.controller';
 
 const PAYMENT_CLIENT = Symbol('PAYMENT_CLIENT');
 const CLEANING_CLIENT = Symbol('CLEANING_CLIENT');
 const BILLING_CLIENT = Symbol('BILLING_CLIENT');
+const IDENTITY_CLIENT = Symbol('IDENTITY_CLIENT');
 
 /** Racine de composition : relie les cas d'usage à leurs adaptateurs. */
 @Module({})
@@ -50,6 +61,8 @@ export class AppModule {
           grpcClientOptions(PAYMENT_CLIENT, 'payment', config.PAYMENT_GRPC_URL),
           grpcClientOptions(CLEANING_CLIENT, 'cleaning', config.CLEANING_GRPC_URL),
           grpcClientOptions(BILLING_CLIENT, 'billing', config.BILLING_GRPC_URL),
+          // Finance (ADR-065) : catalogue des permissions déclaré à identity.
+          grpcClientOptions(IDENTITY_CLIENT, 'identity', config.IDENTITY_GRPC_URL),
         ]),
       ],
       controllers: [
@@ -57,6 +70,8 @@ export class AppModule {
         WalletAccountGrpcController,
         WalletAdminGrpcController,
         ObligationGrpcController,
+        // Finance (ADR-065)
+        WalletFinanceGrpcController,
       ],
       providers: [
         PrismaService,
@@ -143,6 +158,29 @@ export class AppModule {
             });
           },
         },
+        // --- Finance (ADR-065) : lecture du grand livre par activité et par poste, et catalogue des
+        // permissions déclaré à identity au démarrage ---------------------------------------------
+        PrismaFinanceLedger,
+        {
+          provide: WALLET_FINANCE_USE_CASES,
+          inject: [PrismaFinanceLedger],
+          useFactory: (finance: PrismaFinanceLedger) =>
+            createFinanceUseCases({ finance, clock: new SystemClock() }),
+        },
+        {
+          provide: PERMISSION_CATALOG_REGISTRY,
+          inject: [IDENTITY_CLIENT, { token: SERVICE_TOKEN_PROVIDER, optional: true }],
+          useFactory: (identityGrpc: ClientGrpc, serviceTokens: ServiceTokenProvider | undefined) =>
+            new IdentityPermissionCatalog(
+              identityGrpc.getService<identityV1.IdentityServiceClient>(identityV1.IDENTITY_SERVICE_NAME),
+              new GrpcCaller({
+                target: 'identity',
+                ...(serviceTokens ? { serviceTokenProvider: serviceTokens } : {}),
+              }),
+            ),
+        },
+        { provide: CATALOG_REGISTRATION_RETRY_MS, useValue: config.WALLET_CATALOG_REGISTRATION_RETRY_MS },
+        PermissionCatalogRegistrationService,
       ],
     };
   }

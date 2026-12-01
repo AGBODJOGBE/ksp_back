@@ -201,6 +201,8 @@ describe('gateway → liens de paiement, reversements, portefeuille', () => {
         'ksp:payouts_in_transit',
       ]);
       expect(res.body.recoveryProvisions).toEqual({ amount: 7000, currency: 'XOF' });
+      // Retraits en cours (R-WL-04) : même règle, dans leur propre champ.
+      expect(res.body.withdrawalsInTransit).toEqual({ amount: 15000, currency: 'XOF' });
       // wallet d'avant les provisions : champ omis.
       wallet.stub.on('getLedgerOverview', async () => ({
         internalAccounts: [{ account: 'ksp:collections', balance: { amount: 100, currency: 'XOF' } }],
@@ -211,6 +213,7 @@ describe('gateway → liens de paiement, reversements, portefeuille', () => {
       }));
       const before = await backoffice(http().get('/api/v1/admin/wallet/overview'), finance);
       expect(before.body).not.toHaveProperty('recoveryProvisions');
+      expect(before.body).not.toHaveProperty('withdrawalsInTransit');
     });
     it('portefeuille prépayé (ADR-046) : solde, limites de recharge, relevé filtré', async () => {
       const auth = (req: request.Test) =>
