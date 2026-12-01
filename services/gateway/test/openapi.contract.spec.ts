@@ -12,6 +12,7 @@ import { parse } from 'yaml';
 import { z } from 'zod';
 import { DEFAULT_RATE_LIMITS } from '../src/domain/rate-limit/rate-limits';
 import { CLEANING_ROUTES, type CleaningOperationId } from '../src/domain/routing/cleaning-routes';
+import { FINANCE_ROUTES } from '../src/domain/routing/finance-routes';
 import { ROUTE_MANIFEST, type RouteDefinition } from '../src/domain/routing/route-manifest';
 import { CLEANING_BINDINGS, CLEANING_MESSAGES } from '../src/infrastructure/grpc/cleaning-bindings';
 import { type CleaningBinding, CleaningCodec } from '../src/infrastructure/grpc/cleaning-codec';
@@ -23,6 +24,7 @@ import { CLEANING_REQUESTS } from '../src/interfaces/http/cleaning-schemas';
 import { CleaningHttpController } from '../src/interfaces/http/cleaning.controller';
 import { DocumentHttpController } from '../src/interfaces/http/document.controller';
 import { FileHttpController } from '../src/interfaces/http/file.controller';
+import { FinanceHttpController } from '../src/interfaces/http/finance.controller';
 import { IdentityHttpController } from '../src/interfaces/http/identity.controller';
 import { JwksHttpController } from '../src/interfaces/http/jwks.controller';
 import { NotificationHttpController } from '../src/interfaces/http/notification.controller';
@@ -103,7 +105,6 @@ const NOT_YET_EXPOSED = [
   'getMyBillingPreferences',
   'updateMyBillingPreferences',
   'issueAdminCreditNote',
-  'listCreditNotes',
 ];
 
 /**
@@ -169,6 +170,12 @@ function absolutize(value: unknown): unknown {
 const ajv = new Ajv2020({ strict: false, allErrors: true });
 addFormats(ajv);
 ajv.addSchema({ $id: DOC_ID, components: doc.components });
+
+/** Types de contenu qu'une réponse déclare au contrat. */
+function responseContentTypes(operationId: string, status: number): string[] {
+  const response = operation(operationId).op.responses[String(status)];
+  return Object.keys(resolveRef(response as Json & { content?: Json }).content ?? {});
+}
 
 function responseSchema(operationId: string, status: number): ValidateFunction {
   const response = operation(operationId).op.responses[String(status)];
@@ -269,6 +276,8 @@ describe('contrat OpenAPI : manifeste de routage', () => {
       RecoveryAdminHttpController,
       // Fiche client
       CustomerHttpController,
+      // Finance (ADR-065)
+      FinanceHttpController,
     ]) {
       expect(Reflect.getMetadata(PATH_METADATA, controller)).toBe('/');
       for (const handler of handlers(controller)) {
@@ -1079,7 +1088,82 @@ describe('contrat OpenAPI : réponses réelles de la gateway', () => {
     ...cleaningScenarios(),
     // Fiche client
     ...customerFileScenarios(),
+    ...financeScenarios(),
   ];
+
+  /**
+   * Finance (ADR-065) : un succès par route, avec la permission de la route dans le jeton (seule
+   * condition d'accès), puis les refus : permission absente, transaction introuvable, paramètre
+   * invalide.
+   */
+  function financeScenarios(): typeof scenarios {
+    const ID = '0193a1e2-11a9-7c44-9d55-6e7f8a9b0c1d';
+    const PERIOD = 'from=2026-11-01T00:00:00Z&to=2026-12-01T00:00:00Z';
+    const call = async (operationId: string, options: { perms?: string[]; query?: string } = {}) => {
+      const { path, op } = operation(operationId);
+      const bearer = await keys.accessToken({
+        claims: { client_id: 'backoffice', mfa: true, perms: options.perms ?? [op['x-ksp-permission']] },
+      });
+      const query = options.query ?? (operationId === 'exportFinanceTransactions' ? PERIOD : '');
+      return from(http().get(`${path.replace('{id}', ID)}${query ? `?${query}` : ''}`), 'backoffice').set(
+        'Authorization',
+        `Bearer ${bearer}`,
+      );
+    };
+    const successes = FINANCE_ROUTES.map(
+      (route) =>
+        [
+          `succès ${route.operationId}`,
+          route.operationId,
+          200,
+          () => call(route.operationId),
+        ] as (typeof scenarios)[number],
+    );
+    return [
+      ...successes,
+      [
+        'finance : permission du portefeuille absente',
+        'getPlatformWallet',
+        403,
+        () => call('getPlatformWallet', { perms: ['wallet.transactions.read'] }),
+      ],
+      [
+        'finance : admin du Nettoyage sur toutes les transactions',
+        'listFinanceTransactions',
+        403,
+        () => call('listFinanceTransactions', { perms: ['wallet.transactions.read_cleaning'] }),
+      ],
+      [
+        'finance : activité inconnue',
+        'listFinanceTransactions',
+        400,
+        () => call('listFinanceTransactions', { query: 'activity=tourism' }),
+      ],
+      [
+        'finance : transaction d’une autre activité, introuvable',
+        'getCleaningFinanceTransaction',
+        404,
+        () => {
+          wallet.stub.on('getTransaction', () =>
+            Promise.reject(AppError.notFound('WALLET_TRANSACTION_NOT_FOUND', 'Introuvable.')),
+          );
+          return call('getCleaningFinanceTransaction');
+        },
+      ],
+      [
+        'finance : export sans période',
+        'exportFinanceTransactions',
+        400,
+        () => call('exportFinanceTransactions', { query: 'activity=cleaning' }),
+      ],
+      [
+        'finance : export sans la permission d’export',
+        'exportFinanceTransactions',
+        403,
+        () => call('exportFinanceTransactions', { perms: ['wallet.transactions.read'] }),
+      ],
+    ];
+  }
 
   /**
    * Facturation, paiement, fichiers, portefeuille, documents, organisations, comptes, notifications :
@@ -1155,7 +1239,7 @@ describe('contrat OpenAPI : réponses réelles de la gateway', () => {
           // Préfixes du paiement seulement : les routes du recouvrement contiennent aussi « /payment ».
           ((path.startsWith('/api/v1/payment/') || path.startsWith('/api/v1/admin/payment/')) &&
             !path.includes('/webhooks/')) ||
-          path.includes('/recovery/') ||
+          (path.includes('/recovery/') && !path.startsWith('/api/v1/admin/finance/')) ||
           path.startsWith('/api/v1/file/') ||
           path.includes('/wallet') ||
           path.startsWith('/api/v1/document/') ||
@@ -2122,6 +2206,11 @@ describe('contrat OpenAPI : réponses réelles de la gateway', () => {
       if (status === 204) {
         // Réponse sans corps.
         expect(res.text).toBe('');
+      } else if (responseContentTypes(operationId, status).includes('text/csv')) {
+        // Finance (ADR-065) : fichier CSV rendu tel quel, avec son nom.
+        expect(res.headers['content-type']).toMatch(/^text\/csv/);
+        expect(res.headers['content-disposition']).toMatch(/^attachment; filename="[a-z0-9-]+\.csv"$/);
+        expect(res.text.split('\r\n')[0]).toMatch(/^\uFEFFdate;transaction;sorte;activite;poste;montant;/);
       } else {
         const validate = responseSchema(operationId, status);
         expect(validate(res.body) ? [] : validate.errors).toEqual([]);

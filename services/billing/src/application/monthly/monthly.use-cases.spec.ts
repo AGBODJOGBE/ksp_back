@@ -476,6 +476,40 @@ describe('Facture mensuelle des organisations (lot F)', () => {
       const result = await asStaff(() => monthly.issueAdminCreditNote.execute(request));
       expect(result.creditNote.issuedBy).toBe(STAFF_ID);
       expect(await asStaff(() => monthly.listInvoiceCreditNotes.execute(invoice!.id))).toHaveLength(1);
+      // ListCreditNotes : tous les avoirs, les plus récents d'abord, filtres facultatifs (lecture seule).
+      const second = await asStaff(() =>
+        monthly.issueAdminCreditNote.execute({ ...request, idempotencyKey: 'avoir-finance-2' }),
+      );
+      const page = { limit: 1, cursor: null };
+      const first = await asStaff(() => monthly.listCreditNotes.execute({ page }));
+      expect(first.items.map((note) => note.id)).toEqual([second.creditNote.id]);
+      expect(first.nextCursor).toBe(second.creditNote.id);
+      const next = await asStaff(() =>
+        monthly.listCreditNotes.execute({ page: { limit: 1, cursor: first.nextCursor } }),
+      );
+      expect(next).toEqual({ items: [result.creditNote], nextCursor: null });
+      const filtered = await asStaff(() =>
+        monthly.listCreditNotes.execute({
+          page: { limit: 20, cursor: null },
+          invoiceId: invoice!.id,
+          customerId: invoice!.customerId,
+          ...(invoice!.organizationId ? { organizationId: invoice!.organizationId } : {}),
+        }),
+      );
+      expect(filtered.items).toHaveLength(2);
+      const other = await asStaff(() =>
+        monthly.listCreditNotes.execute({
+          page: { limit: 20, cursor: null },
+          customerId: '0192f1c4-7a2b-7c3d-8e4f-000000000999',
+        }),
+      );
+      expect(other.items).toEqual([]);
+      await expect(
+        asStaff(() => monthly.listCreditNotes.execute({ page, invoiceId: 'x' })),
+      ).rejects.toMatchObject({ code: 'BILLING_VALIDATION_FAILED', details: { field: 'invoiceId' } });
+      await expect(
+        asStaff(() => monthly.listCreditNotes.execute({ page }), 'cleaning_supervisor'),
+      ).rejects.toMatchObject({ code: 'AUTH_FORBIDDEN' });
       await expect(
         asStaff(() => monthly.issueAdminCreditNote.execute(request), 'cleaning_supervisor'),
       ).rejects.toMatchObject({

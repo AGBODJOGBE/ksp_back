@@ -750,6 +750,258 @@ export interface RejectWithdrawalResponse {
   wallet?: PrepaidWallet | undefined;
 }
 
+export interface GetPlatformWalletRequest {
+  /**
+   * Période des gains : début inclus, fin exclue (ISO 8601). Vides : du premier jour du mois en
+   * cours (heure de Porto-Novo) à maintenant. La fin ne précède jamais le début.
+   */
+  from: string;
+  to: string;
+}
+
+/** Un poste de produit d'une activité. */
+export interface PlatformWalletCategory {
+  /** Poste (voir l'en-tête) ; "commission_deducted" pour les commissions retenues à l'encaissement. */
+  category: string;
+  /** Gain sur la période, signé : négatif pour un poste en moins (avoirs, remboursements). */
+  amount?:
+    | Money
+    | undefined;
+  /** Gain depuis l'origine, signé. */
+  totalAmount?:
+    | Money
+    | undefined;
+  /** Nombre de lignes de produit de la période. */
+  linesCount: number;
+}
+
+/** Ce qu'une activité a rapporté à KSP. */
+export interface PlatformWalletActivity {
+  /** "cleaning", "recovery" ou "wallet" (crédits saisis par la finance, cas non classés). */
+  activity: string;
+  /** Somme des postes, sur la période puis depuis l'origine. */
+  amount?: Money | undefined;
+  totalAmount?: Money | undefined;
+  categories: PlatformWalletCategory[];
+}
+
+/** Argent détenu par KSP qui ne lui appartient pas : jamais compté comme un gain. */
+export interface ThirdPartyFunds {
+  /** Soldes des portefeuilles prépayés des clients, et leur nombre. */
+  customerWallets?: Money | undefined;
+  customerWalletsCount: number;
+  /** Fonds dus aux créanciers du Recouvrement (encaissements nets pas encore reversés), et leur nombre. */
+  owedToCreditors?: Money | undefined;
+  creditorsCount: number;
+  /** Provisions versées par les créanciers pour les frais de procédure ("ksp:recovery_provisions"). */
+  recoveryProvisions?:
+    | Money
+    | undefined;
+  /** Reversements demandés, pas encore terminés ("ksp:payouts_in_transit"). */
+  payoutsInTransit?:
+    | Money
+    | undefined;
+  /** Retraits demandés, pas encore terminés ("ksp:prepaid_withdrawals_in_transit"). */
+  withdrawalsInTransit?: Money | undefined;
+  total?: Money | undefined;
+}
+
+export interface GetPlatformWalletResponse {
+  /** Période retenue (début inclus, fin exclue). */
+  from: string;
+  to: string;
+  /** Gain de KSP sur la période, toutes activités. */
+  revenue?:
+    | Money
+    | undefined;
+  /** Gain de KSP depuis l'origine : égal à la somme des soldes de revenue_accounts. */
+  totalRevenue?:
+    | Money
+    | undefined;
+  /** Par activité, puis par poste ; une activité ou un poste sans ligne n'y figure pas. */
+  activities: PlatformWalletActivity[];
+  /** Soldes des comptes de produit : "ksp:service_revenue" et "ksp:commission". */
+  revenueAccounts: AccountBalance[];
+  thirdPartyFunds?:
+    | ThirdPartyFunds
+    | undefined;
+  /**
+   * Fonds détenus par KSP chez le prestataire de paiement ou en banque : "ksp:collections" plus
+   * "ksp:prepaid_funds".
+   */
+  fundsHeld?:
+    | Money
+    | undefined;
+  /**
+   * Contrôle : total_revenue égale la somme des soldes des comptes de produit, et funds_held égale
+   * total_revenue plus third_party_funds.total. false : écart à signaler à la finance.
+   */
+  balanced: boolean;
+}
+
+export interface ListPlatformWalletStatementRequest {
+  page?:
+    | Page
+    | undefined;
+  /**
+   * Filtres facultatifs : activité, poste (dont "commission_deducted"), période (début inclus, fin
+   * exclue).
+   */
+  activity: string;
+  category: string;
+  from: string;
+  to: string;
+}
+
+/** Une ligne d'un compte de produit de KSP. */
+export interface PlatformWalletLine {
+  /** Identifiant de la ligne (curseur). */
+  entryId: string;
+  transactionId: string;
+  /** "ksp:service_revenue" ou "ksp:commission". */
+  account: string;
+  activity: string;
+  /** Poste de la ligne : celui de la transaction, ou "commission_deducted" sur "ksp:commission". */
+  category: string;
+  /** Sorte de la transaction (LedgerTransaction.kind). */
+  kind: string;
+  /** Signé : positif quand KSP gagne, négatif quand un produit est rendu. */
+  amount?:
+    | Money
+    | undefined;
+  /** Solde du compte de produit après cette ligne. */
+  balanceAfter?: Money | undefined;
+  holder?:
+    | Holder
+    | undefined;
+  /** Objet payé, absent sinon. */
+  object?: ObjectReference | undefined;
+  description: string;
+  createdAt: string;
+}
+
+export interface ListPlatformWalletStatementResponse {
+  lines: PlatformWalletLine[];
+  nextCursor: string;
+}
+
+/** Filtres des transactions, tous facultatifs et cumulés. */
+export interface TransactionFilter {
+  /** "cleaning", "recovery" ou "wallet". */
+  activity: string;
+  /**
+   * Poste de la transaction ; "commission_deducted" : encaissements (et leurs annulations) qui
+   * portent une commission.
+   */
+  category: string;
+  /** Sorte (LedgerTransaction.kind). */
+  kind: string;
+  /** Période : début inclus, fin exclue (ISO 8601). */
+  from: string;
+  to: string;
+  /** Titulaire : type et identifiant ensemble. */
+  holder?:
+    | Holder
+    | undefined;
+  /** Objet payé : type et identifiant ensemble. */
+  objectType: string;
+  objectId: string;
+  /** Service qui a écrit la transaction : "cleaning", "billing", "recovery" ou "wallet". */
+  caller: string;
+}
+
+export interface ListTransactionsRequest {
+  page?: Page | undefined;
+  filter?: TransactionFilter | undefined;
+}
+
+/** Une transaction du grand livre, vue par la finance. */
+export interface FinanceTransaction {
+  id: string;
+  createdAt: string;
+  /** Sorte (LedgerTransaction.kind). */
+  kind: string;
+  activity: string;
+  category: string;
+  /** Montant pour le titulaire (LedgerTransaction.amount), toujours positif. */
+  amount?:
+    | Money
+    | undefined;
+  /** Encaissement et son annulation : brut, commission, taux ; absents sinon. */
+  grossAmount?: Money | undefined;
+  commission?: Money | undefined;
+  commissionRateBps: number;
+  /**
+   * Effet sur les produits de KSP, signé : prix d'une séance, commission d'un encaissement, avoir en
+   * moins ; nul pour l'argent de tiers (recharge, retrait, provision, reversement).
+   */
+  platformRevenue?: Money | undefined;
+  holder?:
+    | Holder
+    | undefined;
+  /** Objet payé, absent sinon. */
+  object?:
+    | ObjectReference
+    | undefined;
+  /** Libellé du relevé. */
+  description: string;
+  /** Service qui a écrit la transaction. */
+  caller: string;
+  /** Référence d'idempotence de l'appelant. */
+  reference: string;
+  /** Transaction annulée ou remboursée par celle-ci, vide sinon. */
+  reversesTransactionId: string;
+  /** Auteur : client qui paie ou recharge, membre de la finance qui crédite ; vide sinon. */
+  actorId: string;
+  /** Reversement wallet concerné, vide sinon. */
+  payoutId: string;
+  /** Détail seulement (GetTransaction) : écritures équilibrées, comptes débités et crédités. */
+  entries: LedgerEntry[];
+  /** Détail seulement : transaction qui annule ou rembourse celle-ci, vide sinon. */
+  reversedByTransactionId: string;
+}
+
+export interface ListTransactionsResponse {
+  transactions: FinanceTransaction[];
+  nextCursor: string;
+}
+
+export interface GetTransactionRequest {
+  transactionId: string;
+  /**
+   * Facultatif : activité attendue (routes par activité). Une transaction d'une autre activité est
+   * rendue introuvable.
+   */
+  activity: string;
+}
+
+export interface GetTransactionResponse {
+  transaction?: FinanceTransaction | undefined;
+}
+
+export interface ExportTransactionsRequest {
+  /** Mêmes filtres que ListTransactions ; from et to obligatoires, 93 jours au plus. */
+  filter?:
+    | TransactionFilter
+    | undefined;
+  /** Suite de l'export : vide au premier appel, puis next_cursor de la réponse précédente. */
+  cursor: string;
+}
+
+export interface ExportTransactionsResponse {
+  /**
+   * Morceau du fichier CSV, en UTF-8 : séparateur point-virgule, fins de ligne CRLF, montants
+   * entiers en FCFA. Le premier morceau commence par la ligne d'en-tête ; colonnes stables :
+   * date;transaction;sorte;activite;poste;montant;brut;commission;produit_ksp;titulaire_type;
+   * titulaire;objet_type;objet;objet_part;appelant;reference;libelle;annule;auteur
+   */
+  content: string;
+  /** Vide : export terminé. */
+  nextCursor: string;
+  /** Nombre de transactions de ce morceau. */
+  rows: number;
+}
+
 /** Opérations des services métier (recovery), jeton de service obligatoire. */
 
 export interface WalletServiceClient {
@@ -1237,3 +1489,133 @@ export function WalletAdminServiceControllerMethods() {
 }
 
 export const WALLET_ADMIN_SERVICE_NAME = "WalletAdminService";
+
+/**
+ * Lecture de la finance (ADR-065), gateway seulement. Droits par permission du jeton, revérifiés ici :
+ * - "wallet.platform_wallet.read" : portefeuille de la plateforme et son relevé ;
+ * - "wallet.transactions.read" : toutes les transactions, de toutes les activités ;
+ * - "wallet.transactions.read_cleaning", "wallet.transactions.read_recovery" : les transactions d'UNE
+ *   activité. Qui n'a que celles-ci ne reçoit que ses activités : le filtre est forcé par le service,
+ *   jamais laissé au client (autre activité demandée : AUTH_FORBIDDEN ; transaction d'une autre
+ *   activité : WALLET_TRANSACTION_NOT_FOUND) ;
+ * - "wallet.transactions.export" : export CSV, dans la limite des activités lisibles.
+ * Double authentification faite pendant la session (12 heures au plus). Lectures seules : aucune
+ * écriture, aucun solde modifié.
+ */
+
+export interface WalletFinanceServiceClient {
+  /**
+   * Ce que KSP a gagné, par activité et par poste, sur une période et depuis l'origine ; à part,
+   * l'argent qui n'est pas à KSP. Les totaux se recoupent avec les soldes des comptes internes.
+   */
+
+  getPlatformWallet(request: GetPlatformWalletRequest, metadata?: Metadata): Observable<GetPlatformWalletResponse>;
+
+  /** Lignes des comptes de produit de KSP, les plus récentes d'abord. */
+
+  listPlatformWalletStatement(
+    request: ListPlatformWalletStatementRequest,
+    metadata?: Metadata,
+  ): Observable<ListPlatformWalletStatementResponse>;
+
+  /** Toutes les transactions du grand livre, les plus récentes d'abord. */
+
+  listTransactions(request: ListTransactionsRequest, metadata?: Metadata): Observable<ListTransactionsResponse>;
+
+  /** Une transaction, avec ses écritures (comptes débités et crédités), son auteur et son objet. */
+
+  getTransaction(request: GetTransactionRequest, metadata?: Metadata): Observable<GetTransactionResponse>;
+
+  /**
+   * Export CSV des transactions d'une période de 93 jours au plus (mêmes filtres et même ordre que
+   * ListTransactions), rendu par morceaux : l'appelant rappelle avec next_cursor jusqu'à ce qu'il
+   * soit vide et met les morceaux bout à bout.
+   */
+
+  exportTransactions(request: ExportTransactionsRequest, metadata?: Metadata): Observable<ExportTransactionsResponse>;
+}
+
+/**
+ * Lecture de la finance (ADR-065), gateway seulement. Droits par permission du jeton, revérifiés ici :
+ * - "wallet.platform_wallet.read" : portefeuille de la plateforme et son relevé ;
+ * - "wallet.transactions.read" : toutes les transactions, de toutes les activités ;
+ * - "wallet.transactions.read_cleaning", "wallet.transactions.read_recovery" : les transactions d'UNE
+ *   activité. Qui n'a que celles-ci ne reçoit que ses activités : le filtre est forcé par le service,
+ *   jamais laissé au client (autre activité demandée : AUTH_FORBIDDEN ; transaction d'une autre
+ *   activité : WALLET_TRANSACTION_NOT_FOUND) ;
+ * - "wallet.transactions.export" : export CSV, dans la limite des activités lisibles.
+ * Double authentification faite pendant la session (12 heures au plus). Lectures seules : aucune
+ * écriture, aucun solde modifié.
+ */
+
+export interface WalletFinanceServiceController {
+  /**
+   * Ce que KSP a gagné, par activité et par poste, sur une période et depuis l'origine ; à part,
+   * l'argent qui n'est pas à KSP. Les totaux se recoupent avec les soldes des comptes internes.
+   */
+
+  getPlatformWallet(
+    request: GetPlatformWalletRequest,
+    metadata?: Metadata,
+  ): Promise<GetPlatformWalletResponse> | Observable<GetPlatformWalletResponse> | GetPlatformWalletResponse;
+
+  /** Lignes des comptes de produit de KSP, les plus récentes d'abord. */
+
+  listPlatformWalletStatement(
+    request: ListPlatformWalletStatementRequest,
+    metadata?: Metadata,
+  ):
+    | Promise<ListPlatformWalletStatementResponse>
+    | Observable<ListPlatformWalletStatementResponse>
+    | ListPlatformWalletStatementResponse;
+
+  /** Toutes les transactions du grand livre, les plus récentes d'abord. */
+
+  listTransactions(
+    request: ListTransactionsRequest,
+    metadata?: Metadata,
+  ): Promise<ListTransactionsResponse> | Observable<ListTransactionsResponse> | ListTransactionsResponse;
+
+  /** Une transaction, avec ses écritures (comptes débités et crédités), son auteur et son objet. */
+
+  getTransaction(
+    request: GetTransactionRequest,
+    metadata?: Metadata,
+  ): Promise<GetTransactionResponse> | Observable<GetTransactionResponse> | GetTransactionResponse;
+
+  /**
+   * Export CSV des transactions d'une période de 93 jours au plus (mêmes filtres et même ordre que
+   * ListTransactions), rendu par morceaux : l'appelant rappelle avec next_cursor jusqu'à ce qu'il
+   * soit vide et met les morceaux bout à bout.
+   */
+
+  exportTransactions(
+    request: ExportTransactionsRequest,
+    metadata?: Metadata,
+  ): Promise<ExportTransactionsResponse> | Observable<ExportTransactionsResponse> | ExportTransactionsResponse;
+}
+
+export function WalletFinanceServiceControllerMethods() {
+  return function (constructor: Function) {
+    const grpcMethods: string[] = [
+      "getPlatformWallet",
+      "listPlatformWalletStatement",
+      "listTransactions",
+      "getTransaction",
+      "exportTransactions",
+    ];
+    for (const method of grpcMethods) {
+      const descriptor: any = Reflect.getOwnPropertyDescriptor(constructor.prototype, method);
+      GrpcMethod("WalletFinanceService", method)(constructor.prototype[method], method, descriptor);
+      Object.defineProperty(constructor.prototype, method, descriptor);
+    }
+    const grpcStreamMethods: string[] = [];
+    for (const method of grpcStreamMethods) {
+      const descriptor: any = Reflect.getOwnPropertyDescriptor(constructor.prototype, method);
+      GrpcStreamMethod("WalletFinanceService", method)(constructor.prototype[method], method, descriptor);
+      Object.defineProperty(constructor.prototype, method, descriptor);
+    }
+  };
+}
+
+export const WALLET_FINANCE_SERVICE_NAME = "WalletFinanceService";

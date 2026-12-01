@@ -134,7 +134,10 @@ export const protoCreditRequest: walletV1.ManualCreditRequest = {
   transactionId: '',
 };
 
-type Method = keyof walletV1.WalletAccountServiceController | keyof walletV1.WalletAdminServiceController;
+type Method =
+  | keyof walletV1.WalletAccountServiceController
+  | keyof walletV1.WalletAdminServiceController
+  | keyof walletV1.WalletFinanceServiceController;
 /** Retrait demandé par le titulaire, montant retenu (R-WL-04). */
 export const protoWithdrawal: walletV1.Withdrawal = {
   id: '0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d7d01',
@@ -169,7 +172,162 @@ const ACCOUNT_METHODS: readonly Method[] = [
   'listMyWithdrawals',
 ];
 
+/** Lecture de la finance (WalletFinanceService, ADR-065). */
+const FINANCE_METHODS: readonly Method[] = [
+  'getPlatformWallet',
+  'listPlatformWalletStatement',
+  'listTransactions',
+  'getTransaction',
+  'exportTransactions',
+];
+
+export const FINANCE_TRANSACTION_ID = '0193a1e2-11a9-7c44-9d55-6e7f8a9b0c1d';
+/** Encaissement du Recouvrement, commission retenue. */
+export const protoFinanceTransaction: walletV1.FinanceTransaction = {
+  id: FINANCE_TRANSACTION_ID,
+  createdAt: '2026-11-27T08:57:03.120Z',
+  kind: 'collection',
+  activity: 'recovery',
+  category: 'collection',
+  amount: xof(21875),
+  grossAmount: xof(25000),
+  commission: xof(3125),
+  commissionRateBps: 1250,
+  platformRevenue: xof(3125),
+  holder: { type: 'organization', id: HOLDER_ID },
+  object: undefined,
+  description: 'Échéance 2/6',
+  caller: 'recovery',
+  reference: 'payment:0193a1e2-0f00-7a00-8b00-000000000042',
+  reversesTransactionId: '',
+  actorId: '',
+  payoutId: '',
+  entries: [],
+  reversedByTransactionId: '',
+};
+/** Séance du Nettoyage payée par un particulier. */
+export const protoCleaningTransaction: walletV1.FinanceTransaction = {
+  ...protoFinanceTransaction,
+  id: '0193a1f0-5b7c-7d3e-9f4a-6b7c8d9e0f21',
+  kind: 'service_payment',
+  activity: 'cleaning',
+  category: 'session',
+  amount: xof(15000),
+  grossAmount: undefined,
+  commission: undefined,
+  commissionRateBps: 0,
+  platformRevenue: xof(15000),
+  holder: { type: 'user', id: HOLDER_ID },
+  object: {
+    service: 'cleaning',
+    objectType: 'cleaning_session',
+    objectId: '0193a1ee-2c4d-7e5f-8a6b-7c8d9e0f1a2b',
+    part: '',
+  },
+  description: 'Nettoyage — séance 3/15',
+  caller: 'cleaning',
+  reference: 'cleaning_session:0193a1ee-2c4d-7e5f-8a6b-7c8d9e0f1a2b',
+  actorId: HOLDER_ID,
+};
+export const CSV_HEADER =
+  'date;transaction;sorte;activite;poste;montant;brut;commission;produit_ksp;titulaire_type;titulaire;' +
+  'objet_type;objet;objet_part;appelant;reference;libelle;annule;auteur';
+/** Ligne CSV de l'encaissement ci-dessus. */
+export const CSV_LINE =
+  `2026-11-27T08:57:03.120Z;${FINANCE_TRANSACTION_ID};collection;recovery;collection;21875;25000;3125;3125;` +
+  `organization;${HOLDER_ID};;;;recovery;payment:0193a1e2-0f00-7a00-8b00-000000000042;Échéance 2/6;;`;
+
 const DEFAULTS: Record<Method, () => unknown> = {
+  getPlatformWallet: (): walletV1.GetPlatformWalletResponse => ({
+    from: '2026-10-31T23:00:00.000Z',
+    to: '2026-11-27T10:15:00.000Z',
+    revenue: xof(18125),
+    totalRevenue: xof(18125),
+    activities: [
+      {
+        activity: 'cleaning',
+        amount: xof(15000),
+        totalAmount: xof(15000),
+        categories: [{ category: 'session', amount: xof(15000), totalAmount: xof(15000), linesCount: 1 }],
+      },
+      {
+        activity: 'recovery',
+        amount: xof(3125),
+        totalAmount: xof(3125),
+        categories: [
+          { category: 'commission_deducted', amount: xof(3125), totalAmount: xof(3125), linesCount: 1 },
+        ],
+      },
+    ],
+    revenueAccounts: [
+      { account: 'ksp:service_revenue', balance: xof(15000) },
+      { account: 'ksp:commission', balance: xof(3125) },
+    ],
+    thirdPartyFunds: {
+      customerWallets: xof(5000),
+      customerWalletsCount: 1,
+      owedToCreditors: xof(21875),
+      creditorsCount: 1,
+      recoveryProvisions: xof(7000),
+      payoutsInTransit: xof(0),
+      withdrawalsInTransit: xof(0),
+      total: xof(33875),
+    },
+    fundsHeld: xof(52000),
+    balanced: true,
+  }),
+  listPlatformWalletStatement: (): walletV1.ListPlatformWalletStatementResponse => ({
+    lines: [
+      {
+        entryId: '0193a1f0-5b7d-7a11-8c22-3d4e5f6a7b8c',
+        transactionId: protoCleaningTransaction.id,
+        account: 'ksp:service_revenue',
+        activity: 'cleaning',
+        category: 'session',
+        kind: 'service_payment',
+        amount: xof(15000),
+        balanceAfter: xof(15000),
+        holder: { type: 'user', id: HOLDER_ID },
+        object: protoCleaningTransaction.object,
+        description: 'Nettoyage — séance 3/15',
+        createdAt: '2026-11-27T09:12:44.512Z',
+      },
+      {
+        entryId: '0193a1e2-11aa-7b22-8c33-4d5e6f7a8b9c',
+        transactionId: FINANCE_TRANSACTION_ID,
+        account: 'ksp:commission',
+        activity: 'recovery',
+        category: 'commission_deducted',
+        kind: 'collection',
+        amount: xof(3125),
+        balanceAfter: xof(3125),
+        holder: { type: 'organization', id: HOLDER_ID },
+        object: undefined,
+        description: 'Échéance 2/6',
+        createdAt: '2026-11-27T08:57:03.120Z',
+      },
+    ],
+    nextCursor: '',
+  }),
+  listTransactions: (): walletV1.ListTransactionsResponse => ({
+    transactions: [protoCleaningTransaction, protoFinanceTransaction],
+    nextCursor: FINANCE_TRANSACTION_ID,
+  }),
+  getTransaction: (): walletV1.GetTransactionResponse => ({
+    transaction: {
+      ...protoFinanceTransaction,
+      entries: [
+        { account: 'ksp:collections', direction: 'debit', amount: xof(25000) },
+        { account: `holder:organization:${HOLDER_ID}`, direction: 'credit', amount: xof(21875) },
+        { account: 'ksp:commission', direction: 'credit', amount: xof(3125) },
+      ],
+    },
+  }),
+  exportTransactions: (): walletV1.ExportTransactionsResponse => ({
+    content: `\uFEFF${CSV_HEADER}\r\n${CSV_LINE}\r\n`,
+    nextCursor: '',
+    rows: 1,
+  }),
   getMyWallet: () => ({ wallet: protoWallet, topUpLimits: { min: xof(500), max: xof(1000000) } }),
   listMyStatement: () => ({ statement: protoStatement }),
   createTopUp: () => ({
@@ -248,6 +406,8 @@ const DEFAULTS: Record<Method, () => unknown> = {
       { account: 'ksp:payouts_in_transit', balance: xof(21875) },
       // Provisions du recouvrement (ADR-060, point 10) : rendues hors de internalAccounts.
       { account: 'ksp:recovery_provisions', balance: xof(7000) },
+      // Retraits en cours (R-WL-04) : rendus dans withdrawalsInTransit.
+      { account: 'ksp:prepaid_withdrawals_in_transit', balance: xof(15000) },
     ],
     owedToHolders: xof(8750),
     holdersCount: 1,
@@ -373,9 +533,10 @@ export async function startWalletStub(keys: TestKeys): Promise<WalletServer> {
     controllers: [
       stubController(ACCOUNT_METHODS, walletV1.WalletAccountServiceControllerMethods),
       stubController(
-        all.filter((method) => !ACCOUNT_METHODS.includes(method)),
+        all.filter((method) => !ACCOUNT_METHODS.includes(method) && !FINANCE_METHODS.includes(method)),
         walletV1.WalletAdminServiceControllerMethods,
       ),
+      stubController(FINANCE_METHODS, walletV1.WalletFinanceServiceControllerMethods),
     ],
     providers: [{ provide: STUB, useValue: stub }],
   })

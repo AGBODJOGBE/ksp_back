@@ -275,6 +275,14 @@ describeWithDatabase('facture mensuelle des organisations (PostgreSQL, lot F)', 
     expect((await monthlyInvoices()).at(-1)).toMatchObject({ status: 'paid', settled_by: 'credit_note' });
     const credited = await pool.query('SELECT count(*)::int AS n FROM credit_notes');
     expect(credited.rows[0].n).toBe(1);
+    // ListCreditNotes (lecture seule) : l'avoir, avec le numéro de sa facture.
+    const listed = await asStaff(() =>
+      monthly.listCreditNotes.execute({ page: { limit: 20, cursor: null }, invoiceId: february.id }),
+    );
+    expect(listed.items.map((note) => [note.number, note.invoiceNumber])).toEqual([
+      ['AV-2027-000001', february.number],
+    ]);
+    expect(listed.nextCursor).toBeNull();
     expect((await events('billing.invoice.paid')).at(-1)?.payload.payload).toMatchObject({
       settledBy: 'credit_note',
     });

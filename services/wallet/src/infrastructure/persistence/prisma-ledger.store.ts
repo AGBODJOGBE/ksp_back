@@ -1,5 +1,6 @@
 import { appendToOutbox, createEnvelope, type SqlExecutor } from '@ksp/platform';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { classify } from '../../domain/classification';
 import {
   Prisma,
   type LedgerTransaction as TransactionRow,
@@ -137,13 +138,15 @@ class Abort extends Error {
  */
 @Injectable()
 export class PrismaLedgerStore implements LedgerStore, WalletPayoutRepository {
+  private readonly logger = new Logger(PrismaLedgerStore.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   async record(input: Parameters<LedgerStore['record']>[0]): Promise<RecordOutcome> {
     const tx = input.transaction;
     if (!isBalanced(tx.entries)) throw new Error(`Transaction ${tx.id} déséquilibrée.`);
     try {
-      return await this.prisma.$transaction(async (db) => {
+      const outcome = await this.prisma.$transaction(async (db) => {
         if (input.inbox) {
           const inserted = await db.$executeRawUnsafe(
             'INSERT INTO processed_events (event_id, consumer, processed_at) VALUES ($1::uuid, $2, now()) ' +
@@ -260,12 +263,34 @@ export class PrismaLedgerStore implements LedgerStore, WalletPayoutRepository {
         }
         return { kind: 'recorded', transaction: tx, holderBalance } as const;
       });
+      this.reportUnclassified(tx);
+      return outcome;
     } catch (error) {
       if (error instanceof Abort) return error.outcome;
       // Référence, annulation ou clé de reversement déjà enregistrées (envoi simultané).
       if (isUniqueViolation(error)) return { kind: 'duplicate' };
       throw error;
     }
+  }
+
+  /**
+   * ADR-065 : une transaction que la règle de classement ne connaît pas est écrite quand même (la
+   * base la classe `wallet` / `other`) et signalée ici, sans montant ni titulaire, pour que la règle
+   * soit complétée.
+   */
+  private reportUnclassified(tx: LedgerTransaction): void {
+    const classification = classify({
+      kind: tx.kind,
+      caller: tx.caller,
+      objectType: tx.object?.type ?? null,
+      objectPart: tx.object?.part ?? null,
+      holderType: tx.holder.type,
+    });
+    if (classification.known) return;
+    this.logger.warn(
+      `Transaction ${tx.id} sans activité connue (classée wallet/other) : sorte ${tx.kind}, ` +
+        `appelant ${tx.caller}, objet ${tx.object?.type ?? 'aucun'}, part ${tx.object?.part ?? 'aucune'}`,
+    );
   }
 
   async findTransaction(id: string): Promise<LedgerTransaction | null> {

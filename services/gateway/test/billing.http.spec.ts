@@ -159,6 +159,30 @@ describe('gateway → billing', () => {
     expect(billing.stub.calls).toEqual([]);
   });
 
+  it('avoirs émis (R-PE-07) : filtres transmis, lecture de la finance seulement', async () => {
+    const url = `/api/v1/admin/billing/credit-notes?invoiceId=${INVOICE_ID}&customerId=${USER_ID}&limit=10`;
+    const res = await backoffice(http().get(url), finance);
+    expect(res.status).toBe(200);
+    expect(res.body.data[0]).toMatchObject({
+      number: 'AV-2026-000007',
+      organizationId: null,
+      total: { amount: 10000, currency: 'XOF' },
+      creditedToWallet: { amount: 0, currency: 'XOF' },
+    });
+    expect(res.body.nextCursor).toBeNull();
+    expect(billing.stub.last('listCreditNotes')!.request).toEqual({
+      page: { limit: 10, cursor: '' },
+      invoiceId: INVOICE_ID,
+      customerId: USER_ID,
+      organizationId: '',
+    });
+    billing.stub.reset();
+    const bad = await backoffice(http().get('/api/v1/admin/billing/credit-notes?invoiceId=x'), finance);
+    expect(bad.status).toBe(400);
+    expect((await backoffice(http().get('/api/v1/admin/billing/credit-notes'), customer)).status).toBe(403);
+    expect(billing.stub.calls).toEqual([]);
+  });
+
   describe('recouvrement (ADR-064) : factures de commission et reçus des frais', () => {
     const staffToken = (role: string, mfa = true) =>
       keys.accessToken({ claims: { client_id: 'backoffice', mfa, roles: [{ role, scopeType: 'global' }] } });
