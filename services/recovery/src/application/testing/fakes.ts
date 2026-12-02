@@ -173,8 +173,8 @@ const unused = (name: string) => () => {
 
 export function makeDeps(overrides: Partial<RecoveryDeps> = {}) {
   const caseStores = memoryCaseStores();
-  const moneyStores = memoryMoneyStores(caseStores.cases);
   const amicable = new MemoryAmicableStore(caseStores.cases);
+  const moneyStores = memoryMoneyStores(caseStores.cases, amicable.settlementRows);
   const base = {
     settings: new MemorySettingsStore(),
     holidays: new MemoryHolidayStore(),
@@ -216,7 +216,7 @@ export function makeDeps(overrides: Partial<RecoveryDeps> = {}) {
     // Relevés mensuels (R-CO-05), sur les encaissements du dépôt de l'argent.
     statements: new MemoryStatementStore(moneyStores.money),
     // Contentieux (R5) : ses décisions s'écrivent avec celles de la procédure amiable.
-    litigation: new MemoryLitigationStore(caseStores.cases, amicable),
+    litigation: new MemoryLitigationStore(caseStores.cases, amicable, moneyStores.money.closures),
   };
   return { ...base, ...overrides } as typeof base;
 }

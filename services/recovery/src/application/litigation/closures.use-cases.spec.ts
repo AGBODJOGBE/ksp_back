@@ -1,7 +1,9 @@
 import { activeCase, asAgent, asSupervisor, eventsOf } from '../testing/amicable-scenarios';
 import { asOtherCreditor } from '../testing/case-scenarios';
-import { asCreditor, rejection } from '../testing/fakes';
+import { asCreditor, CREDITOR_ID, rejection } from '../testing/fakes';
 import {
+  answer,
+  asLegal,
   asPartner,
   at,
   BAILIFF_USER_ID,
@@ -94,6 +96,46 @@ describe('arrêt du dossier par le créancier (StopCase, R-PR-06)', () => {
         ),
       ),
     ).toMatchObject({ code: 'RECOVERY_ASSIGNMENT_NOT_FOUND' });
+  });
+});
+
+describe('reste des provisions annoncé à la clôture (défaut 10)', () => {
+  it('calculé comme le remboursement : la provision complémentaire couvre le dépassement antérieur', async () => {
+    const world = litigationWorld();
+    const { record, partner, assignment } = await caseWithBailiff(world);
+    // Acte de 80 000 sur une provision de 60 000 : 20 000 de dépassement, puis provision de 50 000.
+    await asPartner(BAILIFF_USER_ID, () =>
+      world.useCases.recordLegalAct.execute({
+        assignmentId: assignment.assignment.id,
+        idempotencyKey: 'act-key-0001',
+        type: 'summons_to_pay',
+        actDate: '2026-12-07',
+        cost: 80_000,
+        fileId: '',
+        note: '',
+        nextStepDate: '',
+      }),
+    );
+    const topUp = await asLegal(world, () =>
+      world.useCases.requestEscalation.execute({
+        caseId: record.id,
+        idempotencyKey: 'quote-0002',
+        stage: 'bailiff',
+        partnerId: partner.partner.id,
+        lines: [{ label: 'Saisie conservatoire', amount: 50_000 }],
+        validUntil: '2026-12-31T23:00:00.000Z',
+        note: '',
+      }),
+    );
+    world.wallet.balances.set(CREDITOR_ID, 100_000);
+    await answer(world, topUp.decision.decision.id, 'approve', 'answer-0002');
+    await asCreditor(() =>
+      world.useCases.stopCase.execute({ caseId: record.id, reason: 'Le débiteur a disparu' }),
+    );
+    // Avant la revue : 50 000 annoncés (consommation stockée, sans report du dépassement).
+    expect(world.deps.cases.evidence.find((e) => e.action === 'provision.remainder')).toMatchObject({
+      amount: 30_000,
+    });
   });
 });
 

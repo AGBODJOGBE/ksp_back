@@ -1,6 +1,10 @@
 import { AssignPartnerUseCase, WithdrawPartnerUseCase } from './assignments.use-cases';
 import { CloseCaseUseCase, StopCaseUseCase } from './closures.use-cases';
-import { RequestEscalationUseCase } from './escalations.use-cases';
+import {
+  RequestEscalationUseCase,
+  SettleProvisionDebitsUseCase,
+  WithdrawPendingEscalationsUseCase,
+} from './escalations.use-cases';
 import { ExportCaseJournalUseCase } from './evidence-log.use-cases';
 import { IssueFormalNoticeUseCase, RecordNoticeDeliveryUseCase } from './formal-notices.use-cases';
 import { type LitigationDeps } from './litigation.ports';
@@ -54,6 +58,8 @@ export function createLitigationUseCases(deps: LitigationDeps) {
     listMyAssignmentCollections: new ListMyAssignmentCollectionsUseCase(deps),
     getAssignmentDocumentUrl: new GetAssignmentDocumentUrlUseCase(deps),
     watchLitigation: new WatchLitigationUseCase(deps),
+    settleProvisionDebits: new SettleProvisionDebitsUseCase(deps),
+    withdrawPendingEscalations: new WithdrawPendingEscalationsUseCase(deps),
   };
 }
 

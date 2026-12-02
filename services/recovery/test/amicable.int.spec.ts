@@ -284,13 +284,14 @@ describeWithDatabase('procédure amiable (PostgreSQL)', () => {
       (await pool.query(`SELECT 1 FROM processed_events WHERE event_id = $1`, [signature.eventId])).rowCount,
     ).toBe(1);
 
-    // Encaissement du lot R3 (ligne écrite par lui) : échéance soldée, lue par la tâche.
+    // Encaissement du lot R3 (ligne écrite par lui) : échéance soldée, lue par la tâche. Espèces reçues
+    // le 15 (avant l'échéancier) mais enregistrées après sa signature : elles comptent (défaut 7).
     await pool.query(
       `INSERT INTO collections (id, case_id, source, reference, gross, allocated_costs, allocated_interests,
-        allocated_principal, overpaid, commission_base, commission, net, stage_group, collected_at)
-       VALUES ('0192f1c4-0000-7000-8000-00000000c0c1', $1, 'payment_link', 'payment:test-1', 30000, 0, 0, 30000,
-        0, 30000, 3000, 27000, 'amicable', $2)`,
-      [caseId, NOW],
+        allocated_principal, overpaid, commission_base, commission, net, stage_group, collected_at, created_at)
+       VALUES ('0192f1c4-0000-7000-8000-00000000c0c1', $1, 'offline_cash', 'offline:test-1', 30000, 0, 0, 30000,
+        0, 30000, 3000, 27000, 'amicable', $2, $3)`,
+      [caseId, new Date('2026-11-15T11:00:00.000Z'), new Date(toSign.createdAt.getTime() + 60_000)],
     );
     expect(await amicable.collectedSince(caseId, toSign.createdAt)).toBe(30_000);
     await useCases.watchAmicable.execute();

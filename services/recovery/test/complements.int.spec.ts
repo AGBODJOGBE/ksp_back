@@ -2,6 +2,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BlindIndex, FieldCipher, ReadinessRegistry } from '@ksp/platform';
 import { Client, Pool } from 'pg';
+import { type CaseInputData } from '../src/application/cases/case-input';
+import { noChanges } from '../src/application/cases/ports';
 import { disputeResponseId } from '../src/application/amicable/dispute-responses';
 import { MemoryDocumentCancellation } from '../src/application/testing/amicable-fakes';
 import {
@@ -130,13 +132,13 @@ describeWithDatabase('compléments du recouvrement (PostgreSQL)', () => {
   type World = ReturnType<typeof world>;
 
   /** Dossier actif de 750 000 FCFA, accepté sur la base. */
-  async function activeCase(w: World, key: string) {
+  async function activeCase(w: World, key: string, change: Partial<CaseInputData> = {}) {
     w.deps.clock.current = NOW;
     // Une pièce propre à chaque dossier : file refuse une pièce déjà rattachée à un autre objet.
     const created = await asCreditor(() =>
       w.useCases.createCase.execute({
         idempotencyKey: key,
-        input: caseInput({ evidenceFileIds: [ids.next()] }),
+        input: caseInput({ evidenceFileIds: [ids.next()], ...change }),
       }),
     );
     const caseId = created.view.record.id;
@@ -373,5 +375,88 @@ describeWithDatabase('compléments du recouvrement (PostgreSQL)', () => {
     await expect(
       asService('gateway', () => w.useCases.resolveDebtorSession.execute({ sessionToken, use: 'write' })),
     ).rejects.toMatchObject({ code: 'RECOVERY_INVALID_TRANSITION' });
+  });
+
+  it('remise payée : exécutée et dossier clos dans la transaction de l’encaissement, puis trop-perçu', async () => {
+    const w = world();
+    const record = await activeCase(w, 'case-key-settled-1', {
+      planScale: {
+        acceptsPaymentPlan: true,
+        maxDurationMonths: 12,
+        minFirstPaymentBps: 1_000,
+        firstPaymentWithinDays: 15,
+        minInstallment: 25_000,
+        maxDiscountBps: 1_000,
+      },
+    });
+    const debtorId = record.debtors[0]!.id;
+    const settlement = await asStaff(SUPERVISOR_ID, ['recovery_supervisor'], () =>
+      w.useCases.proposeSettlement.execute({
+        caseId: record.id,
+        idempotencyKey: 'settle-int-0001',
+        payNow: 700_000,
+        validUntil: '2026-11-30',
+        note: '',
+      }),
+    );
+    await w.useCases.createDebtorPayment.execute({
+      caseId: record.id,
+      debtorId,
+      idempotencyKey: 'pay-settle-int-1',
+      amount: null,
+      settlementId: settlement.id,
+    });
+    const [request] = await w.deps.money.activePaymentRequests(record.id);
+    const paid = (requestId: string, amount: number) =>
+      w.useCases.recordLinkPayment.execute({
+        eventId: ids.next(),
+        paymentId: ids.next(),
+        subjectType: 'recovery_payment_request',
+        subjectId: requestId,
+        amount,
+        providerReference: 'FEDA-1',
+        paidAt: w.deps.clock.current.toISOString(),
+      });
+    expect(await paid(request!.id, 700_000)).toBe('recorded');
+    expect(await prisma.settlement.findUniqueOrThrow({ where: { id: settlement.id } })).toMatchObject({
+      status: 'executed',
+      waived: 50_000,
+    });
+    expect(await prisma.recoveryCase.findUniqueOrThrow({ where: { id: record.id } })).toMatchObject({
+      status: 'closed',
+      closureReason: 'settlement_executed',
+    });
+    // Le même lien payé une seconde fois (autre paiement) : trop-perçu entier, sans commission.
+    expect(await paid(request!.id, 100_000)).toBe('recorded');
+    const late = await prisma.collection.findFirstOrThrow({ where: { caseId: record.id, gross: 100_000 } });
+    expect(late).toMatchObject({ overpaid: 100_000, allocatedPrincipal: 0, commission: 0 });
+  });
+
+  it('saisie hors ligne déjà validée : un refus simultané n’est pas écrit (stale)', async () => {
+    const w = world();
+    const record = await activeCase(w, 'case-key-offline-race-1');
+    const recorded = await asStaff('0192f1c4-0000-7000-8000-00000000f0a1', ['finance_officer'], () =>
+      w.useCases.recordOfflinePayment.execute({
+        caseId: record.id,
+        idempotencyKey: 'offline-race-01',
+        source: 'cash',
+        amount: 50_000,
+        receivedOn: '2026-11-19',
+        reference: 'CAISSE-1',
+        proofFileId: '',
+      }),
+    );
+    await asStaff('0192f1c4-0000-7000-8000-00000000f0b2', ['finance_officer'], () =>
+      w.useCases.approveOfflinePayment.execute({ offlinePaymentId: recorded.payment.id }),
+    );
+    const current = (await w.deps.cases.find(record.id))!;
+    expect(
+      await w.deps.money.commit(
+        current,
+        { offlinePayments: [{ ...recorded.payment, status: 'rejected', rejectionReason: 'Doublon' }] },
+        noChanges(),
+      ),
+    ).toBe('stale');
+    expect(await w.deps.money.offlinePayment(recorded.payment.id)).toMatchObject({ status: 'approved' });
   });
 });

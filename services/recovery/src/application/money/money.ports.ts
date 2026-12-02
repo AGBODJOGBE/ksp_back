@@ -189,6 +189,28 @@ export interface CaseMoney {
   closure: ClosureRecord | null;
 }
 
+/**
+ * Remise pour paiement immédiat (R-PR-05, table de la procédure amiable) payée par un lien : lue par
+ * l'encaissement qui la paie, pour l'exécuter dans sa transaction.
+ */
+export interface SettlementDue {
+  id: string;
+  caseId: string;
+  status: string;
+  payNow: number;
+  /** Montant abandonné convenu à la proposition (dû d'alors moins `payNow`). */
+  waived: number;
+}
+
+/** Remise exécutée avec l'encaissement qui la paie : montant réellement abandonné. */
+export interface SettlementExecution {
+  id: string;
+  /** Statut lu : rien n'est écrit s'il a changé. */
+  expected: string;
+  waived: number;
+  executedAt: Date;
+}
+
 /** Écritures liées au changement d'un dossier, dans la transaction de son état. */
 export interface MoneyWrites {
   totals?: CommissionTotals;
@@ -196,8 +218,14 @@ export interface MoneyWrites {
   collections?: CollectionRecord[];
   /** Créées ou mises à jour (statut, paiement). */
   paymentRequests?: PaymentRequestRecord[];
+  /**
+   * Saisies hors ligne créées, ou tranchées (validée, refusée) seulement si elles attendent encore
+   * leur validation : sinon rien n'est écrit (`stale`).
+   */
   offlinePayments?: OfflinePaymentRecord[];
   refunds?: OverpaymentRefundRecord[];
+  /** Remises exécutées par l'encaissement, si leur statut n'a pas changé (`stale` sinon). */
+  settlements?: SettlementExecution[];
   disputes?: DisputeRecord[];
   callbacks?: CallbackRecord[];
 }
@@ -260,6 +288,9 @@ export interface MoneyStore {
   ): Promise<boolean>;
   /** Dossiers clos dont les effets de la clôture restent à faire. */
   pendingClosures(limit: number): Promise<string[]>;
+
+  /** Remise du dossier payée par un lien (exécutée avec l'encaissement). */
+  settlement(id: string): Promise<SettlementDue | null>;
 
   paymentRequest(id: string): Promise<PaymentRequestRecord | null>;
   paymentRequestByKey(caseId: string, key: string): Promise<PaymentRequestRecord | null>;

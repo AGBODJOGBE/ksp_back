@@ -34,6 +34,11 @@ export class MandateSignatureConsumer implements OnApplicationBootstrap {
           signedAt: payload.signedAt,
         });
         if (signed === 'recorded') this.logger.log(`Échéancier signé : dossier ${payload.subjectId}`);
+        // Échéancier signé : les devis d'étape payante en attente du créancier sont retirés (repris
+        // au rejeu de l'événement si cela échoue).
+        if (signed !== 'ignored') {
+          await this.useCases.withdrawPendingEscalations.execute({ caseId: payload.subjectId.toLowerCase() });
+        }
         return;
       }
       if (payload.template === GROUP_MANDATE_TEMPLATE) {

@@ -31,6 +31,7 @@ import {
   type PaymentLinks,
   type WalletGateway,
 } from '../ports';
+import { type SettlementRecord } from '../amicable/amicable.ports';
 import { type MemoryCaseRepository, MemoryWallet } from './case-fakes';
 
 /** Page d'une liste en mémoire : curseur = identifiant du dernier élément lu (comme la base). */
@@ -62,7 +63,11 @@ export class MemoryMoneyStore implements MoneyStore {
   readonly disputesById = new Map<string, DisputeRecord>();
   readonly callbacks = new Map<string, CallbackRecord>();
 
-  constructor(private readonly cases: MemoryCaseRepository) {}
+  constructor(
+    private readonly cases: MemoryCaseRepository,
+    /** Remises de la procédure amiable en mémoire, exécutées par l'encaissement qui les paie. */
+    private readonly settlementRows: Map<string, SettlementRecord> = new Map(),
+  ) {}
 
   private write(changes: CaseChanges) {
     this.cases.evidence.push(...structuredClone(changes.evidence));
@@ -106,6 +111,15 @@ export class MemoryMoneyStore implements MoneyStore {
       if ([...this.collectionsById.values()].some((c) => c.reference === collection.reference))
         return 'stale' as const;
     }
+    // Comme PostgreSQL : une saisie hors ligne se tranche une fois, une remise s'exécute une fois.
+    for (const payment of writes.offlinePayments ?? []) {
+      const current = this.offlinePayments.get(payment.id);
+      if (payment.status !== 'pending_approval' && current?.status !== 'pending_approval')
+        return 'stale' as const;
+    }
+    for (const settlement of writes.settlements ?? []) {
+      if (this.settlementRows.get(settlement.id)?.status !== settlement.expected) return 'stale' as const;
+    }
     const outcome = await this.cases.save(record, changes, options.inbox ? { inbox: options.inbox } : {});
     if (outcome !== 'saved') return outcome;
     if (writes.totals) this.totals.set(record.id, structuredClone(writes.totals));
@@ -116,6 +130,15 @@ export class MemoryMoneyStore implements MoneyStore {
     for (const r of writes.refunds ?? []) this.refunds.set(r.id, structuredClone(r));
     for (const d of writes.disputes ?? []) this.disputesById.set(d.id, structuredClone(d));
     for (const c of writes.callbacks ?? []) this.callbacks.set(c.id, structuredClone(c));
+    for (const execution of writes.settlements ?? []) {
+      const row = this.settlementRows.get(execution.id)!;
+      this.settlementRows.set(execution.id, {
+        ...row,
+        status: 'executed',
+        waived: execution.waived,
+        answeredAt: execution.executedAt,
+      });
+    }
     return outcome;
   }
 
@@ -125,6 +148,13 @@ export class MemoryMoneyStore implements MoneyStore {
 
   async collection(id: string) {
     return structuredClone(this.collectionsById.get(id) ?? null);
+  }
+
+  async settlement(id: string) {
+    const row = this.settlementRows.get(id);
+    return row
+      ? { id: row.id, caseId: row.caseId, status: row.status, payNow: row.payNow, waived: row.waived }
+      : null;
   }
 
   async collectionByReference(reference: string) {
@@ -447,9 +477,12 @@ export class MemoryDocumentUrls implements DocumentUrls {
 }
 
 /** Dépôts de l'argent en mémoire, branchés par `makeDeps` sur le dépôt des dossiers. */
-export function memoryMoneyStores(cases: MemoryCaseRepository) {
+export function memoryMoneyStores(
+  cases: MemoryCaseRepository,
+  settlements: Map<string, SettlementRecord> = new Map(),
+) {
   return {
-    money: new MemoryMoneyStore(cases),
+    money: new MemoryMoneyStore(cases, settlements),
     debtorUploads: new MemoryDebtorUploads(),
     documentUrls: new MemoryDocumentUrls(),
     settlementTerms: NO_SETTLEMENTS,

@@ -170,14 +170,13 @@ describe('commission par encaissement (R-CO-01)', () => {
     });
   });
 
-  it('applique un montant fixe par encaissement', () => {
-    expect(
-      commissionOf(rule({ kind: 'fixed', fixedAmount: 2_000 }), {
-        base: 50_000,
-        collectedBefore: 0,
-        stageGroup: 'amicable',
-      }),
-    ).toEqual({ commission: 2_000, net: 48_000, boundApplied: null });
+  it('commission toujours en pourcentage : montant fixe refusé, permis pour les frais de dossier (défaut 11)', () => {
+    // Avant la décision du 2026-12-02 : publiable, 2 000 FCFA prélevés sur chaque encaissement.
+    expect(ruleProblems(rule({ kind: 'fixed', fixedAmount: 2_000 }))).toEqual([
+      'mode fixed impossible pour recovery_commission',
+    ]);
+    expect(ruleProblems(rule({ kind: 'fixed', fixedAmount: 2_000 }, { object: 'case_fee' }))).toEqual([]);
+    expect(ruleProblems(rule({ kind: 'percentage', rateBps: 1_000 }))).toEqual([]);
   });
 
   it('ne tire aucune commission de tranches en montants (mode des frais de dossier)', () => {
@@ -291,17 +290,21 @@ describe('validation d’une règle (ADR-062, décision 5)', () => {
     expect(
       ruleProblems(rule({ kind: 'tiered', tiers: [rateTier(1_000, 100), amountTier(null, 5)] })),
     ).toEqual(['toutes les tranches portent un taux, ou toutes un montant']);
+    const fee = { object: 'case_fee' } as const;
     expect(
-      ruleProblems(rule({ kind: 'fixed', fixedAmount: 1 }, { bounds: { minimum: 10, maximum: 5 } })),
+      ruleProblems(rule({ kind: 'fixed', fixedAmount: 1 }, { ...fee, bounds: { minimum: 10, maximum: 5 } })),
     ).toEqual(['le minimum dépasse le maximum']);
     expect(
-      ruleProblems(rule({ kind: 'fixed', fixedAmount: 1 }, { bounds: { minimum: 1.5, maximum: null } })),
+      ruleProblems(
+        rule({ kind: 'fixed', fixedAmount: 1 }, { ...fee, bounds: { minimum: 1.5, maximum: null } }),
+      ),
     ).toEqual(['bornes entières positives ou nulles']);
     expect(
       ruleProblems(
         rule(
           { kind: 'fixed', fixedAmount: 1 },
           {
+            ...fee,
             validUntil: new Date('2026-10-01T00:00:00Z'),
             target: { offer: 'b2b', communeKey: ' ', creditorId: '' },
           },

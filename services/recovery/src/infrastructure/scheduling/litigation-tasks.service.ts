@@ -11,7 +11,8 @@ export const LITIGATION_TASKS_INTERVAL_MS = Symbol('LITIGATION_TASKS_INTERVAL_MS
 
 /**
  * Tâche planifiée interne du contentieux (ADR-060, point 17) : mise en demeure restée sans effet
- * (huissier proposé), partenaires sans nouvelles, missions des dossiers clos. Plusieurs instances
+ * (huissier proposé), partenaires sans nouvelles, missions des dossiers clos, débits de provision sans
+ * provision enregistrée rendus au créancier. Plusieurs instances
  * peuvent tourner (écritures conditionnées). Intervalle 0 : tâche désactivée. Seuls des compteurs sont
  * journalisés.
  */
@@ -41,7 +42,14 @@ export class LitigationTasksService implements OnApplicationBootstrap, BeforeApp
     if (this.running) return;
     this.running = true;
     try {
-      const report = await this.useCases.watchLitigation.execute();
+      const watched = await this.useCases.watchLitigation.execute();
+      // Débits de provision sans provision enregistrée (devis refusé, échu ou retiré) : rendus.
+      const debits = await this.useCases.settleProvisionDebits.execute();
+      const report = {
+        ...watched,
+        provisionDebitsSettled: debits.settled,
+        failed: watched.failed + debits.failed,
+      };
       const { failed, ...counters } = report;
       const done = Object.entries(counters).filter(([, count]) => count > 0);
       if (done.length > 0) {

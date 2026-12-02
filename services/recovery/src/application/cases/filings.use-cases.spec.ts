@@ -305,6 +305,25 @@ describe('dépôt groupé (ADR-060, complément du 2026-12-01)', () => {
     expect(world.wallet.balances.get(CREDITOR_ID)).toBe(0);
   });
 
+  it('écriture concurrente sur un dossier du dépôt : réécrit avec le débit unique, jamais rendu (défaut 3)', async () => {
+    const { filingId, caseIds } = await signedFiling();
+    world.wallet.balances.set(CREDITOR_ID, 85_000);
+    const debit = world.wallet.debit.bind(world.wallet);
+    world.wallet.debit = async (input) => {
+      const result = await debit(input);
+      world.deps.cases.cases.get(caseIds[0]!)!.version += 1; // pièce ajoutée pendant le paiement
+      return result;
+    };
+    // Avant la revue : 85 000 FCFA rendus, puis WALLET_DEBIT_REFUNDED à chaque nouvel essai.
+    expect((await pay(filingId)).status).toBe('submitted');
+    expect(world.wallet.refunds.size).toBe(0);
+    expect(world.wallet.debits.size).toBe(1);
+    expect(world.wallet.balances.get(CREDITOR_ID)).toBe(0);
+    expect(caseIds.map((id) => world.deps.cases.cases.get(id)!.status)).toEqual(
+      caseIds.map(() => 'under_review'),
+    );
+  });
+
   it('un dossier refusé du dépôt : ses frais d’étude restent acquis, les autres poursuivent', async () => {
     const { filingId, caseIds } = await signedFiling();
     world.wallet.balances.set(CREDITOR_ID, 85_000);

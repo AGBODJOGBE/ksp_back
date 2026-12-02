@@ -621,4 +621,76 @@ describeWithDatabase('contentieux (PostgreSQL)', () => {
     });
     expect(w.prepaid.balances.get(CREDITOR_ID)).toBe(60_000);
   });
+  it('débit de provision sans réponse puis devis refusé : marque en base, débit rendu par la tâche', async () => {
+    const w = await world(300);
+    const caseId = await caseAtFormalNotice(w, '4');
+    const created = await legal(w, () =>
+      w.useCases.createPartner.execute({
+        idempotencyKey: 'partner-int-4',
+        input: partnerInput({ userId: '', verificationFileId: '0192f1c4-0000-7000-8000-0000000fe0d2' }),
+      }),
+    );
+    await legal(w, () =>
+      w.useCases.updatePartner.execute({
+        partnerId: created.partner.id,
+        input: null,
+        status: 'active',
+        statusReason: '',
+      }),
+    );
+    const notice = await legal(w, () =>
+      w.useCases.issueFormalNotice.execute({ caseId, idempotencyKey: 'notice-int-4', deadlineDays: 8 }),
+    );
+    await legal(w, () =>
+      w.useCases.recordNoticeDelivery.execute({
+        caseId,
+        noticeId: notice.notice.id,
+        deliveryMethod: 'email',
+        deliveredAt: '2026-11-20T09:00:00.000Z',
+        proofFileId: '0192f1c4-0000-7000-8000-0000000fe0d3',
+      }),
+    );
+    at(w, '2026-11-29T09:00:00.000Z');
+    const escalation = await legal(w, () =>
+      w.useCases.requestEscalation.execute({
+        caseId,
+        idempotencyKey: 'quote-int-4',
+        stage: 'bailiff',
+        partnerId: created.partner.id,
+        lines: [{ label: 'Sommation', amount: 30_000 }],
+        validUntil: '2026-12-10T00:00:00.000Z',
+        note: '',
+      }),
+    );
+    const quoteId = escalation.quote.quote.id;
+    const before = w.prepaid.balances.get(CREDITOR_ID)!;
+    const reply = (answer: 'approve' | 'reject', key: string) =>
+      asCreditor(() =>
+        w.useCases.answerDecision.execute({
+          decisionId: escalation.decision.decision.id,
+          idempotencyKey: key,
+          answer,
+          comment: '',
+          fileIds: [],
+        }),
+      );
+    w.prepaid.lostDebitResponses = 1;
+    await expect(reply('approve', 'answer-int-4a')).rejects.toMatchObject({
+      code: 'RECOVERY_DEPENDENCY_UNAVAILABLE',
+    });
+    const marked = await pool.query('SELECT debit_requested_at FROM fee_quotes WHERE id = $1', [quoteId]);
+    expect(marked.rows[0].debit_requested_at).toEqual(w.deps.clock.current);
+    // Refus du créancier : le rapprochement échoue (wallet injoignable), la tâche le reprend.
+    w.prepaid.unavailable = 1;
+    await reply('reject', 'answer-int-4b');
+    expect(w.prepaid.balances.get(CREDITOR_ID)).toBe(before - 30_000);
+    expect((await w.litigation.unsettledProvisionDebits(10)).map((quote) => quote.id)).toEqual([quoteId]);
+    expect(await w.useCases.settleProvisionDebits.execute()).toEqual({ settled: 1, failed: 0 });
+    expect(w.prepaid.balances.get(CREDITOR_ID)).toBe(before);
+    expect(await w.litigation.feeQuote(quoteId)).toMatchObject({
+      status: 'rejected',
+      debitRequestedAt: null,
+    });
+    expect(await w.litigation.unsettledProvisionDebits(10)).toEqual([]);
+  });
 });

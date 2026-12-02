@@ -243,6 +243,38 @@ describe('tarification du recouvrement (ADR-062, lot A côté recouvrement)', ()
     expect(error.code).toBe('AUTH_MFA_REQUIRED');
   });
 
+  it('commission en montant fixe : création, modification et simulation refusées (défaut 11)', async () => {
+    const fixed = input({ mode: 'fixed', fixedAmount: 2_000, stageRates: [], label: 'Commission fixe' });
+    const created = await rejection(create(fixed, 'rule-key-0301'));
+    // Avant la décision du 2026-12-02 : brouillon créé, publié, 2 000 FCFA par encaissement.
+    expect(created).toMatchObject({ code: 'RECOVERY_VALIDATION_FAILED', details: { field: 'mode' } });
+    expect((created as unknown as Error).message).toContain('toujours un pourcentage');
+    const draft = await create(input(), 'rule-key-0302');
+    expect(
+      await rejection(
+        asAdmin(() => useCases.updatePricingRule.execute({ ruleId: draft.rule.id, input: fixed })),
+      ),
+    ).toMatchObject({ code: 'RECOVERY_VALIDATION_FAILED', details: { field: 'mode' } });
+    // Règle d'avant la décision (brouillon en montant fixe) : ni publiée ni simulée.
+    deps.rules.rules.get(draft.rule.id)!.rule.mode = { kind: 'fixed', fixedAmount: 2_000 };
+    expect((await rejection(publish(draft.rule.id))).code).toBe('RECOVERY_PRICING_RULE_INVALID');
+    expect(
+      await rejection(
+        asAdmin(() =>
+          useCases.simulatePricing.execute({
+            ruleId: draft.rule.id,
+            object: '',
+            offer: '',
+            communeKey: null,
+            creditorId: null,
+            baseAmount: 100_000,
+            stage: '',
+          }),
+        ),
+      ),
+    ).toMatchObject({ code: 'RECOVERY_VALIDATION_FAILED', details: { field: 'ruleId' } });
+  });
+
   it('forfait d’étude supprimé : création, publication et simulation refusées, règle ancienne lisible', async () => {
     const study = input({
       object: 'study_fee',

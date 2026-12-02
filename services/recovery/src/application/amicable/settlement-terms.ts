@@ -1,9 +1,7 @@
 import { localDay, localInstant } from '../../domain/calendar';
-import { SYSTEM } from '../cases/case-rules';
-import { noChanges } from '../cases/ports';
+import { amountDue } from '../cases/case-rules';
 import { type PayableSettlement, type SettlementTerms } from '../debtor-space/settlement-terms';
-import { type CaseClosure } from '../money/case-closure.service';
-import { type AmicableDeps, type AmicableStore, noAmicableChanges } from './amicable.ports';
+import { type AmicableDeps, type AmicableStore } from './amicable.ports';
 
 /** Remise encore payable par lien : proposée au débiteur, ou acceptée par le créancier. */
 const PAYABLE = new Set(['proposed', 'accepted']);
@@ -29,10 +27,7 @@ export async function executedSettlement(
  * dossier est clos « accord transactionnel exécuté », le reste étant abandonné.
  */
 export class AmicableSettlementTerms implements SettlementTerms {
-  constructor(
-    private readonly deps: Omit<AmicableDeps, 'escalations'>,
-    private readonly closure: CaseClosure,
-  ) {}
+  constructor(private readonly deps: Omit<AmicableDeps, 'escalations'>) {}
 
   async payable(input: {
     caseId: string;
@@ -42,6 +37,10 @@ export class AmicableSettlementTerms implements SettlementTerms {
     const settlement = await this.deps.amicable.settlement(input.settlementId);
     if (!settlement || settlement.caseId !== input.caseId || !PAYABLE.has(settlement.status)) return null;
     if (settlement.validUntil < localDay(input.at)) return null;
+    // Dû changé depuis la proposition (paiement reçu, montant corrigé) : l'offre ne vaut plus, le
+    // chargé en propose une nouvelle sur le dû du moment.
+    const record = await this.deps.cases.find(input.caseId);
+    if (!record || amountDue(record) !== settlement.payNow + settlement.waived) return null;
     return {
       id: settlement.id,
       caseId: settlement.caseId,
@@ -55,31 +54,9 @@ export class AmicableSettlementTerms implements SettlementTerms {
     return executedSettlement(this.deps.amicable, input.caseId);
   }
 
-  /** Idempotent : une remise déjà exécutée ne fait plus que clore le dossier s'il est encore ouvert. */
-  async paid(input: { settlementId: string; caseId: string; collectionId: string; at: Date }): Promise<void> {
-    const settlement = await this.deps.amicable.settlement(input.settlementId);
-    if (!settlement || settlement.caseId !== input.caseId) return;
-    if (settlement.status !== 'executed') {
-      const outcome = await this.deps.amicable.commit({
-        touch: { caseId: input.caseId, at: input.at },
-        changes: noChanges(),
-        amicable: {
-          ...noAmicableChanges(),
-          settlements: [
-            { row: { ...settlement, status: 'executed', answeredAt: input.at }, expected: settlement.status },
-          ],
-        },
-      });
-      if (outcome !== 'saved') throw new Error(`Remise ${settlement.id} non exécutée (${outcome}).`);
-    }
-    const record = await this.deps.cases.find(input.caseId);
-    if (record && (record.status === 'active' || record.status === 'suspended')) {
-      await this.closure.close(input.caseId, {
-        reason: 'settlement_executed',
-        actor: SYSTEM,
-        note: null,
-        staff: null,
-      });
-    }
-  }
+  /**
+   * Rien à faire : la remise est exécutée par l'encaissement qui la paie, dans sa transaction (reste
+   * abandonné, dossier clos, minimum de commission complété ; revue de l'argent du 2026-12-02).
+   */
+  async paid(): Promise<void> {}
 }

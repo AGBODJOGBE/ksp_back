@@ -14,6 +14,7 @@ import {
   type RecoveryCaseRecord,
   type SaveOutcome,
 } from '../cases/ports';
+import { type ClosureRecord } from '../money/money.ports';
 import { type MoneyDeps } from '../money/money-rules';
 
 /**
@@ -148,6 +149,12 @@ export interface FeeQuoteRecord {
   createdBy: string;
   createdAt: Date;
   answeredAt: Date | null;
+  /**
+   * Débit de la provision demandé à wallet et pas encore rapproché (réponse perdue, écriture refusée) :
+   * posé avant l'appel, levé avec la provision enregistrée ou au remboursement du débit. Un devis qui
+   * n'attend plus de décision avec cette marque est rapproché par la tâche du contentieux.
+   */
+  debitRequestedAt: Date | null;
 }
 
 /** Provision payée par le créancier, consommée par les frais des actes, rendue à la main pour le reste. */
@@ -228,6 +235,8 @@ export const noLitigationWrites = (): LitigationWrites => ({
  */
 export interface LitigationCommit {
   record?: RecoveryCaseRecord;
+  /** Clôture du dossier écrite avec lui (`record` clos), dans la même transaction. */
+  closure?: ClosureRecord;
   touch?: { caseId: string; at: Date };
   changes: CaseChanges;
   litigation: LitigationWrites;
@@ -290,6 +299,8 @@ export interface LitigationStore {
   feeQuote(id: string): Promise<FeeQuoteRecord | null>;
   feeQuotes(caseId: string): Promise<FeeQuoteRecord[]>;
   provisions(caseId: string): Promise<ProvisionRecord[]>;
+  /** Devis qui n'attendent plus de décision avec un débit de provision non rapproché (tâche). */
+  unsettledProvisionDebits(limit: number): Promise<FeeQuoteRecord[]>;
   provisionRefundByKey(recordedBy: string, key: string): Promise<ProvisionRefundRecord | null>;
 
   /** Journal de preuve du dossier sans les entrées internes, du plus ancien au plus récent. */

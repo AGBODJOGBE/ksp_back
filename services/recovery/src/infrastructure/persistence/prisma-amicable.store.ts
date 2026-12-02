@@ -550,9 +550,11 @@ export class PrismaAmicableStore implements AmicableStore {
   }
 
   async collectedSince(caseId: string, since: Date): Promise<number> {
+    // Date d'enregistrement, pas la date de réception déclarée : un paiement reçu avant l'échéancier
+    // mais enregistré après lui (espèces validées plus tard) compte pour ses échéances.
     const [row] = await this.prisma.$queryRaw<{ amount: unknown }[]>`
       SELECT COALESCE(SUM(gross - overpaid), 0) AS amount FROM collections
-      WHERE case_id = ${caseId}::uuid AND collected_at >= ${since}`;
+      WHERE case_id = ${caseId}::uuid AND created_at >= ${since}`;
     return Number(row?.amount ?? 0);
   }
 

@@ -39,12 +39,16 @@ qu'il est disponible (décision 13).
    `notice` → `amicable` sans réponse, sauts tracés seulement pour une prescription proche ou un
    risque de disparition des biens, avec l'accord du créancier (R-PR-03). Toute autre transition :
    `RECOVERY_INVALID_TRANSITION`. Les étapes 5 et 6 ne démarrent qu'après l'acceptation en ligne d'un
-   devis et le paiement de la provision (R-PR-04).
+   devis et le paiement de la provision (R-PR-04), **même après un saut** (revue du 2026-12-02) : un
+   saut vers l'huissier accepté par le créancier mène le dossier à la mise en demeure, d'où le devis de
+   l'huissier se soumet tout de suite (sans attendre le délai d'une mise en demeure) ; l'étape huissier
+   s'ouvre à l'acceptation de ce devis et au paiement de la provision.
 4. **Montant dû tenu à jour** : principal + intérêts et pénalités du contrat + frais de procédure
    refacturables − payé − remise. **Imputation** d'un encaissement : frais de procédure, puis intérêts
    et pénalités, puis principal (R-EN-03, décision 5 du 19/11).
-5. **Commission calculée par `recovery`** selon la règle figée dans le mandat (ADR-062) : par étape
-   atteinte, par palier (progressif, sur le cumul encaissé), fixe ou en pourcentage. Le **maximum**
+5. **Commission calculée par `recovery`** selon la règle figée dans le mandat (ADR-062) : toujours un
+   pourcentage (décision du 2026-12-02) — taux simple, par palier (progressif, sur le cumul encaissé)
+   ou par étape atteinte ; jamais un montant fixe. Le **maximum**
    s'applique à chaque encaissement ; le **minimum** s'applique **au cumul du dossier** : une
    commission minimale par dossier, complétée sur les encaissements suivants, jamais exigée de
    chaque versement d'un échéancier. Le taux unique de
@@ -327,3 +331,33 @@ Décisions du responsable du 01/12/2026 :
   (`installmentReminderDaysBefore`, 0 à 15 jours, 0 : seulement le jour même) ; valeurs par défaut
   inchangées (message J0, appel J3, courrier ou e-mail J7, appel J14 ; 3 jours). Absents d'une
   modification (ancien back-office) : inchangés.
+
+## Complément (02/12/2026) : revue de l'argent
+
+Corrections de la revue du module, sans changement du contrat :
+
+- **Provision d'une étape payante** : le débit est marqué sur le devis avant l'appel à `wallet`
+  (`fee_quotes.debit_requested_at`) et levé avec la provision enregistrée. Tant que la décision
+  attend, le débit n'est jamais rendu (un nouvel accord avec la même clé le retrouve) ; une écriture
+  refusée par un dossier modifié entre-temps est relue et réécrite avec le même débit. Au refus, à
+  l'échéance, au retrait du devis ou par la tâche du contentieux, la même clé est rejouée chez
+  `wallet` puis le débit est rendu si aucune provision ne le référence : aucun argent ne reste sur
+  `ksp:recovery_provisions` sans provision. Deux accords simultanés (clés différentes) partagent le
+  débit de la provision enregistrée ; aucun n'est rendu.
+- **Devis échu** (R-PR-04) : le dossier n'est clos « abandon par le créancier » que si l'accord était
+  encore possible (dossier actif, devis encore recevable à son étape), dans la même transaction que
+  l'expiration ; sinon le devis expire seul. Un échéancier signé retire les devis en attente.
+- **Frais de dossier** : une écriture concurrente (pièce ajoutée pendant le paiement) fait relire et
+  réécrire le dossier ou le dépôt avec le débit obtenu, jamais rembourser (la clé du débit est
+  stable : un débit rendu bloquerait le paiement).
+- **Remise** (R-PR-05) : payable par lien seulement au dû de sa proposition ; exécutée par
+  l'encaissement qui la paie, dans sa transaction : reste réellement dû abandonné (noté sur la
+  remise), dossier clos « accord transactionnel exécuté », minimum de commission complété. Si le dû a
+  augmenté entre-temps, le créancier n'abandonne jamais plus que convenu : encaissement ordinaire.
+  Après cette clôture, tout encaissement est un trop-perçu.
+- **Échéancier et promesses** : les encaissements comptent selon leur date d'enregistrement, pas leur
+  date de réception déclarée.
+- **Paiement hors ligne** : la validation et le refus ne s'écrivent que sur une saisie encore en
+  attente ; le second avis est refusé.
+- **Reste des provisions annoncé à la clôture** : calculé comme le remboursement (frais des actes
+  imputés sur les provisions, la plus ancienne d'abord).

@@ -5,7 +5,7 @@ import {
   type DocumentCancellation,
 } from './amicable';
 import { AmicableDisputeResponses } from './amicable/dispute-responses';
-import { AmicableSettlementTerms, executedSettlement } from './amicable/settlement-terms';
+import { AmicableSettlementTerms } from './amicable/settlement-terms';
 import { type DebtorAccessPorts } from './debtor-access/debtor-access.ports';
 import {
   EndDebtorSessionUseCase,
@@ -34,7 +34,6 @@ import {
   type LitigationStore,
 } from './litigation';
 import { createMoneyUseCases } from './money';
-import { CaseClosure } from './money/case-closure.service';
 import { type MoneyStore } from './money/money.ports';
 import { HasPendingObligationsUseCase } from './obligations.use-cases';
 import {
@@ -148,17 +147,6 @@ function withEscalations(
 }
 
 export function createUseCases(deps: RecoveryDeps) {
-  // Remises de R4 payées par le lien du débiteur (R3) : exécutées, puis dossier clos par le service
-  // de clôture de R3 (« accord transactionnel exécuté »), dont l'attestation porte le solde abandonné.
-  const closure = new CaseClosure(
-    withBridges(deps, {
-      settlementTerms: {
-        ...NO_SETTLEMENTS,
-        executed: (input) => executedSettlement(deps.amicable, input.caseId),
-      },
-      disputeResponses: NO_DISPUTE_RESPONSES,
-    }),
-  );
   // Devis des étapes payantes (R5) : tranchés par AnswerDecision, expirés par la tâche de R4.
   const amicableDeps = withEscalations(
     deps,
@@ -168,7 +156,9 @@ export function createUseCases(deps: RecoveryDeps) {
   );
   // Contestation du débiteur (R3) : réponse demandée au créancier (décision `dispute_response` de R4).
   const moneyDeps = withBridges(deps, {
-    settlementTerms: new AmicableSettlementTerms(deps, closure),
+    // Remises de R4 payées par le lien du débiteur (R3) : exécutées par l'encaissement qui les paie,
+    // dans sa transaction (« accord transactionnel exécuté ») ; l'attestation porte le solde abandonné.
+    settlementTerms: new AmicableSettlementTerms(deps),
     disputeResponses: new AmicableDisputeResponses(amicableDeps),
   });
   return {

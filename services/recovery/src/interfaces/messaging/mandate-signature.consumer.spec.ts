@@ -71,6 +71,7 @@ describe('abonnement aux signatures de document', () => {
     } as unknown as RabbitMqConsumer;
     const mandates: unknown[] = [];
     const plans: unknown[] = [];
+    const withdrawn: unknown[] = [];
     const useCases = {
       recordMandateSignature: { execute: async (input: unknown) => mandates.push(input) },
       recordPlanSignature: {
@@ -79,6 +80,7 @@ describe('abonnement aux signatures de document', () => {
           return 'recorded';
         },
       },
+      withdrawPendingEscalations: { execute: async (input: unknown) => withdrawn.push(input) },
     } as unknown as RecoveryUseCases;
     await new MandateSignatureConsumer(consumer, useCases).onApplicationBootstrap();
     await handler!({
@@ -119,6 +121,8 @@ describe('abonnement aux signatures de document', () => {
         signedAt: '2026-11-21T09:00:00.000Z',
       },
     ]);
+    // Échéancier signé : les devis d'étape payante en attente sont retirés (P1).
+    expect(withdrawn).toEqual([{ caseId: 'case-1' }]);
   });
   it('transmet la signature d’un mandat groupé au cas d’usage du dépôt (ADR-060, dépôt groupé)', async () => {
     let handler: ((envelope: EventEnvelope) => Promise<void>) | null = null;

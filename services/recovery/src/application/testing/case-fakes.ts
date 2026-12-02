@@ -558,6 +558,8 @@ export class MemoryWallet implements WalletGateway {
   readonly refunds = new Map<string, { transactionId: string; reason: string }>();
   /** Panne simulée : les prochains appels lèvent RECOVERY_DEPENDENCY_UNAVAILABLE. */
   unavailable = 0;
+  /** Réponse perdue : les prochains débits sont faits, puis l'appel lève comme une panne. */
+  lostDebitResponses = 0;
   private counter = 0;
 
   private fail() {
@@ -570,8 +572,26 @@ export class MemoryWallet implements WalletGateway {
   }
 
   async debit(input: Parameters<WalletGateway['debit']>[0]) {
+    const result = await this.applyDebit(input);
+    if (this.lostDebitResponses > 0) {
+      this.lostDebitResponses -= 1;
+      throw AppError.unavailable('RECOVERY_DEPENDENCY_UNAVAILABLE', 'wallet sans réponse', {
+        service: 'wallet',
+      });
+    }
+    return result;
+  }
+
+  /** Comme wallet : un rejeu rend le même débit, sauf s'il a été remboursé (WALLET_DEBIT_REFUNDED). */
+  private async applyDebit(input: Parameters<WalletGateway['debit']>[0]) {
     this.fail();
     const known = this.debits.get(input.idempotencyKey);
+    if (known && this.refunds.has(known.transactionId)) {
+      throw AppError.precondition(
+        'WALLET_DEBIT_REFUNDED',
+        'Ce paiement a déjà été remboursé dans le portefeuille. Recommencez le paiement.',
+      );
+    }
     if (known) return { transactionId: known.transactionId, created: false };
     const balance = this.balances.get(input.holder.id) ?? 0;
     if (balance < input.amount) {

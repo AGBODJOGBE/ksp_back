@@ -260,6 +260,11 @@ export function requestStageSkip(
 /**
  * Saut d'étape exécuté à l'acceptation de la décision `stage_skip` par le créancier ; sans elle,
  * `RECOVERY_CREDITOR_APPROVAL_REQUIRED`. Les conditions sont contrôlées de nouveau au moment du saut.
+ *
+ * Un saut vers une étape payante (l'huissier) n'ouvre pas cette étape : KSP n'avance jamais de frais
+ * (R-PR-04, ADR-060 point 3). Le dossier passe à l'étape qui la précède, la mise en demeure, d'où le
+ * devis de l'huissier se soumet au créancier sans attendre le délai d'une mise en demeure ; l'étape
+ * huissier s'ouvre à l'acceptation du devis et au paiement de la provision.
  */
 export function skipStage(
   state: CaseState,
@@ -272,7 +277,8 @@ export function skipStage(
   if (!creditorApproval) {
     return refusal('RECOVERY_CREDITOR_APPROVAL_REQUIRED', 'Un saut d’étape demande l’accord du créancier');
   }
-  return success(move(state, to, true, context.reason));
+  const landing = requiresCreditorApproval(to) ? STAGE_ORDER[stageRank(to) - 1]! : to;
+  return success(move(state, landing, true, context.reason));
 }
 
 function move(state: CaseState, to: CaseStage, skipped: boolean, skipReason: SkipReason | null): StageMove {

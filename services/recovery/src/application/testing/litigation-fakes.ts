@@ -19,6 +19,7 @@ import {
   type ProvisionRecord,
   type ProvisionRefundRecord,
 } from '../litigation/litigation.ports';
+import { type ClosureRecord } from '../money/money.ports';
 import { type MemoryAmicableStore } from './amicable-fakes';
 import { type MemoryCaseRepository } from './case-fakes';
 
@@ -59,6 +60,8 @@ export class MemoryLitigationStore implements LitigationStore {
   constructor(
     private readonly cases: MemoryCaseRepository,
     private readonly amicable: MemoryAmicableStore,
+    /** Clôtures du dépôt de l'argent en mémoire, écrites avec le dossier clos. */
+    private readonly closures: Map<string, ClosureRecord> = new Map(),
   ) {}
 
   async commit(commit: LitigationCommit): Promise<SaveOutcome> {
@@ -124,6 +127,7 @@ export class MemoryLitigationStore implements LitigationStore {
     if (commit.record) {
       const outcome = await this.cases.save(commit.record, commit.changes);
       if (outcome !== 'saved') return outcome;
+      if (commit.closure) this.closures.set(commit.record.id, clone(commit.closure));
     } else {
       this.cases.evidence.push(...clone(commit.changes.evidence));
       this.cases.events.push(...clone(commit.changes.events));
@@ -254,6 +258,13 @@ export class MemoryLitigationStore implements LitigationStore {
       [...this.quoteRows.values()]
         .filter((quote) => quote.caseId === caseId)
         .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
+    );
+  }
+  async unsettledProvisionDebits(limit: number) {
+    return clone(
+      [...this.quoteRows.values()]
+        .filter((quote) => quote.debitRequestedAt !== null && quote.status !== 'pending')
+        .slice(0, limit),
     );
   }
   async provisions(caseId: string) {

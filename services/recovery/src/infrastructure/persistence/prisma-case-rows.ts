@@ -12,6 +12,7 @@ import {
   type RecoveryCaseRecord,
   type StageTransitionData,
 } from '../../application/cases/ports';
+import { type ClosureRecord } from '../../application/money/money.ports';
 import { type PersonalData } from '../../application/ports';
 import {
   type CaseKind,
@@ -69,6 +70,18 @@ interface DebtorIdentity {
   ifu: string | null;
   rccm: string | null;
   representativeName: string | null;
+}
+
+/** Colonnes de la clôture d'un dossier, écrites avec son état clos. */
+export function closureColumns(closure: ClosureRecord) {
+  return {
+    closedAt: closure.closedAt,
+    closureNote: closure.note,
+    closedByType: closure.closedBy.type,
+    closedById: closure.closedBy.id,
+    certificateDocumentId: closure.certificateDocumentId,
+    closureCompletedAt: closure.completedAt,
+  };
 }
 
 /** Colonnes scalaires du dossier (création et mise à jour). */

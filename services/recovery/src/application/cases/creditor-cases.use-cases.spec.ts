@@ -414,6 +414,32 @@ describe('dossiers du créancier (R2 : UC-RC-01, 03, 04, 05)', () => {
       ]);
     });
 
+    it('pièce ajoutée pendant le paiement : réécrit avec le débit obtenu, jamais rendu ni bloqué (défaut 3)', async () => {
+      const created = await createDraft(world);
+      const caseId = created.view.record.id;
+      await signMandate(world, caseId);
+      world.wallet.balances.set(CREDITOR_ID, 40_000);
+      const debit = world.wallet.debit.bind(world.wallet);
+      world.wallet.debit = async (input) => {
+        const result = await debit(input);
+        world.deps.cases.cases.get(caseId)!.version += 1; // écriture concurrente sur le dossier
+        return result;
+      };
+      const paid = await asCreditor(() =>
+        world.useCases.payCaseFee.execute({ caseId, idempotencyKey: 'pay-key-0001' }),
+      );
+      // Avant la revue : 25 000 FCFA rendus puis WALLET_DEBIT_REFUNDED à chaque nouvel essai.
+      expect(paid.record).toMatchObject({
+        status: 'under_review',
+        fee: { paidAt: NOW, debitAttemptedAt: null },
+      });
+      expect(world.wallet.refunds.size).toBe(0);
+      expect(world.wallet.balances.get(CREDITOR_ID)).toBe(15_000);
+      expect(
+        world.deps.cases.events.filter((event) => event.type === 'recovery.case.submitted'),
+      ).toHaveLength(1);
+    });
+
     it('wallet injoignable : la demande de débit reste marquée pour le rapprochement', async () => {
       const created = await createDraft(world);
       const caseId = created.view.record.id;

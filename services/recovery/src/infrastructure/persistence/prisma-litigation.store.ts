@@ -33,6 +33,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { UuidV7Generator } from '../system/system';
 import {
   caseColumns,
+  closureColumns,
   evidenceOf,
   fromDateColumn,
   insertDocuments,
@@ -139,6 +140,7 @@ function quoteOf(row: QuoteRow): FeeQuoteRecord {
     createdBy: row.createdBy,
     createdAt: row.createdAt,
     answeredAt: row.answeredAt,
+    debitRequestedAt: row.debitRequestedAt,
   };
 }
 
@@ -194,7 +196,11 @@ export class PrismaLitigationStore implements LitigationStore {
           expectOne(
             await tx.recoveryCase.updateMany({
               where: { id: commit.record.id, version: commit.record.version },
-              data: { ...caseColumns(commit.record), version: { increment: 1 } },
+              data: {
+                ...caseColumns(commit.record),
+                version: { increment: 1 },
+                ...(commit.closure ? closureColumns(commit.closure) : {}),
+              },
             }),
           );
           await insertDocuments(tx, commit.record);
@@ -312,13 +318,14 @@ export class PrismaLitigationStore implements LitigationStore {
             createdBy: row.createdBy,
             createdAt: row.createdAt,
             answeredAt: row.answeredAt,
+            debitRequestedAt: row.debitRequestedAt,
           },
         });
       } else {
         expectOne(
           await tx.feeQuote.updateMany({
             where: { id: row.id, status: String(expected) },
-            data: { status: row.status, answeredAt: row.answeredAt },
+            data: { status: row.status, answeredAt: row.answeredAt, debitRequestedAt: row.debitRequestedAt },
           }),
         );
       }
@@ -634,6 +641,15 @@ export class PrismaLitigationStore implements LitigationStore {
       orderBy: [{ paidAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
     });
     return rows.map(provisionOf);
+  }
+
+  async unsettledProvisionDebits(limit: number) {
+    const rows = await this.prisma.feeQuote.findMany({
+      where: { debitRequestedAt: { not: null }, status: { not: 'pending' } },
+      orderBy: [{ debitRequestedAt: 'asc' }, { id: 'asc' }],
+      take: limit,
+    });
+    return rows.map(quoteOf);
   }
 
   async provisionRefundByKey(recordedBy: string, key: string) {

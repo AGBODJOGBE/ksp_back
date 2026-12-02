@@ -36,8 +36,9 @@ export const PAYMENT_REQUEST_SUBJECT = 'recovery_payment_request';
 
 /**
  * Lien de paiement payé (`payment.link.paid`, ADR-040) : l'argent reçu est toujours enregistré, même
- * sur un lien révoqué ou expiré entre-temps, ou sur un dossier déjà soldé (trop-perçu). Idempotent
- * (inbox et référence `payment:<id>`). Les autres objets payables ne regardent pas recovery.
+ * sur un lien révoqué ou expiré entre-temps, ou sur un dossier déjà soldé (trop-perçu). Le lien d'une
+ * remise l'exécute dans la même transaction (dossier clos « accord transactionnel exécuté »).
+ * Idempotent (inbox et référence `payment:<id>`). Les autres objets payables ne regardent pas recovery.
  */
 export class RecordLinkPaymentUseCase {
   private readonly collections: CollectionService;
@@ -73,22 +74,11 @@ export class RecordLinkPaymentUseCase {
       recordedBy: null,
       receipt: { method: 'mobile_money', reference: input.providerReference || input.paymentId },
       writes: () => ({ paymentRequests: [{ ...request, status: 'paid', paidAt }] }),
+      // Remise payée (R4) : exécutée avec l'encaissement, dans sa transaction (dossier clos).
+      settlementId: request.settlementId,
       summary: 'Paiement reçu par le lien du débiteur',
       inbox,
     });
-    if (outcome.created && request.settlementId) {
-      // Remise payée (R4) : exécutée par son propre service ; un échec n'annule pas l'encaissement.
-      try {
-        await this.deps.settlementTerms.paid({
-          settlementId: request.settlementId,
-          caseId: request.caseId,
-          collectionId: outcome.collection.id,
-          at: paidAt,
-        });
-      } catch {
-        // Reprise à la main ou par R4 : l'encaissement est enregistré.
-      }
-    }
     return outcome.created ? 'recorded' : 'duplicate';
   }
 }
@@ -97,7 +87,8 @@ export class RecordLinkPaymentUseCase {
  * Paiement reçu directement par le créancier (DeclareDirectPayment, R-PR-07) : imputé comme tout
  * encaissement, rien n'est crédité ; la commission lui est facturée par billing (`invoiced`). Après
  * l'arrêt du dossier (R-PR-06, lot R5), il se déclare encore : commissionné s'il est reçu dans les
- * 30 jours qui suivent l'arrêt. Rejoué avec la même clé, il rend l'encaissement enregistré.
+ * 30 jours qui suivent l'arrêt. Rejoué avec la même clé par le même auteur, il rend l'encaissement
+ * enregistré ; une autre saisie avec la même clé est refusée (RECOVERY_IDEMPOTENCY_KEY_REUSED).
  */
 export class DeclareDirectPaymentUseCase {
   private readonly collections: CollectionService;
@@ -118,9 +109,19 @@ export class DeclareDirectPaymentUseCase {
     const key = requireIdempotencyKey(input.idempotencyKey);
     const now = this.deps.clock.now();
     let record = requireOwnCase(await this.deps.cases.find(requireCaseId(input.caseId)), creditor);
-    const reference = `direct:${stableId('recovery-direct-payment', record.id, key)}`;
+    // Clé propre à l'auteur : deux membres d'une organisation ne se rendent pas leurs déclarations.
+    const reference = `direct:${stableId('recovery-direct-payment', record.id, creditor.userId, key)}`;
     const known = await this.deps.money.collectionByReference(reference);
-    if (known) return { view: await moneyCaseView(this.deps, record, now), collection: known };
+    if (known) {
+      // Même clé, autre saisie : refusée, jamais le premier encaissement rendu en silence.
+      const same =
+        known.gross === input.amount &&
+        known.collectedAt.getTime() === requireReceivedOn('receivedOn', input.receivedOn, now).getTime() &&
+        known.note === optionalText('note', input.note, 500) &&
+        known.proofFileId === optionalFileId('proofFileId', input.proofFileId);
+      if (!same) throw RecoveryErrors.keyReused();
+      return { view: await moneyCaseView(this.deps, record, now), collection: known };
+    }
     const stoppedAt =
       record.status === 'closed' && record.closureReason === 'abandoned_by_creditor'
         ? ((await this.deps.money.money(record.id)).closure?.closedAt ?? null)
