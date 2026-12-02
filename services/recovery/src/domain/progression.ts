@@ -110,13 +110,19 @@ export function planDefaultedMove(state: CaseState): Outcome<StageMove | null> {
 /** Action de la séquence de relance amiable (étape 3). */
 export type AmicableAction = 'message' | 'call' | 'letter_or_email' | 'visit';
 
+/** Actions possibles d'une étape de la séquence (réglage `amicableSequence`). */
+export const AMICABLE_ACTIONS: readonly AmicableAction[] = ['message', 'call', 'letter_or_email', 'visit'];
+
 export interface AmicableStep {
   /** Jour de l'action après l'entrée en relance amiable (J0, J3…). */
   offsetDays: number;
   action: AmicableAction;
 }
 
-/** Séquence par défaut : message J0, appel J3, courrier ou e-mail J7, appel J14 ; visite possible, à la main. */
+/**
+ * Séquence par défaut, réglable au back-office (`amicableSequence`) : message J0, appel J3, courrier ou
+ * e-mail J7, appel J14 ; visite possible, à la main.
+ */
 export const DEFAULT_AMICABLE_SEQUENCE: readonly AmicableStep[] = [
   { offsetDays: 0, action: 'message' },
   { offsetDays: 3, action: 'call' },

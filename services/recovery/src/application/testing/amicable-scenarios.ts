@@ -93,3 +93,34 @@ export function collect(world: AmicableWorld, caseId: string, gross: number, ins
 /** Événements publiés d'un type. */
 export const eventsOf = (world: AmicableWorld, type: string) =>
   world.deps.cases.events.filter((event) => event.type === type);
+
+/**
+ * Proposition d'échéancier du débiteur (depuis son espace), validée par le chargé du dossier
+ * (ReviewDebtorPaymentPlan) : dans le barème, le protocole part à la signature ; hors barème, au
+ * superviseur.
+ */
+export async function approvedDebtorPlan(
+  world: AmicableWorld,
+  input: {
+    caseId: string;
+    debtorId: string;
+    idempotencyKey: string;
+    terms: { firstAmount: number; firstDueDate: string; rhythm: string; installmentsCount: number };
+    message?: string;
+  },
+) {
+  const proposed = await world.useCases.proposeDebtorPaymentPlan.execute({
+    ...input,
+    message: input.message ?? '',
+  });
+  return asAgent(world, () =>
+    world.useCases.reviewDebtorPaymentPlan.execute({
+      planId: proposed.id,
+      decision: 'approve',
+      reason: '',
+      terms: null,
+      note: '',
+      idempotencyKey: `review-${input.idempotencyKey}`,
+    }),
+  );
+}

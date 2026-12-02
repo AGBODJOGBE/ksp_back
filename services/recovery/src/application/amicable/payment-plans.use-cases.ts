@@ -29,10 +29,12 @@ import {
 import {
   AmicableErrors,
   applyStageMove,
+  awaitsAgent,
   awaitsReview,
   CASE_WORKERS,
   commitAction,
   computePlan,
+  DEBTOR_PLAN_REVIEWERS,
   decisionRequested,
   isPlanPending,
   optionalText,
@@ -43,7 +45,9 @@ import {
   PLAN_STAGES,
   renegotiationOf,
   requireActive,
+  requireOpen,
   sendPlanForSignature,
+  signerOf,
   termsOf,
 } from './amicable-rules';
 import { amountText, longDay, queuedMessage } from './debtor-messages';
@@ -88,6 +92,9 @@ function planOf(
     renegotiatedFromId: string | null;
     note: string | null;
     now: Date;
+    awaitingAgent: boolean;
+    debtorId: string | null;
+    counterProposalOf: string | null;
   },
 ): PlanRecord {
   return {
@@ -112,6 +119,10 @@ function planOf(
     reviewedAt: null,
     createdAt: input.now,
     version: 0,
+    awaitingAgent: input.awaitingAgent,
+    debtorId: input.debtorId,
+    counterProposalOf: input.counterProposalOf,
+    rejectionReason: null,
     installments: computed.installments.map((installment) => ({
       id: deps.ids.next(),
       rank: installment.rank,
@@ -128,8 +139,10 @@ function planOf(
  * Proposition d'un échéancier, du chargé ou du débiteur : calculée sur le dû, contrôlée contre le
  * barème du dossier, une seule renégociation (`RECOVERY_PLAN_RENEGOTIATION_EXHAUSTED`). Un échéancier
  * soumis au créancier bloque toute autre proposition ; un échéancier seulement proposé est remplacé
- * (refusé, son protocole annulé). Dans le barème, le protocole part aussitôt à la signature du
- * débiteur ; hors barème, il attend le superviseur (puis le créancier).
+ * (refusé, son protocole annulé). Proposition du débiteur : elle attend toujours le chargé du dossier
+ * (« Ma journée »), dans le barème ou non. Proposition du chargé, ou contre-proposition (la proposition
+ * du débiteur qu'elle remplace est close, annulée) : dans le barème, le protocole part aussitôt à la
+ * signature du débiteur ; hors barème, il attend le superviseur (puis le créancier).
  */
 async function proposePlan(
   deps: AmicableDeps,
@@ -141,6 +154,10 @@ async function proposePlan(
     proposedBy: PlanRecord['proposedBy'];
     actor: EvidenceActor;
     debtorProposal: boolean;
+    /** Proposition du débiteur à laquelle le chargé répond par une contre-proposition. */
+    counterTo?: PlanRecord;
+    /** Audit et journal écrits dans la même transaction que la proposition. */
+    also?: ReturnType<typeof noChanges>;
   },
 ): Promise<PlanRecord> {
   const now = deps.clock.now();
@@ -159,36 +176,74 @@ async function proposePlan(
       record.stage,
     );
   }
+  const counterTo = input.counterTo ?? null;
   let plan = planOf(deps, input.id, record, terms, computed, {
     proposedBy: input.proposedBy,
     renegotiatedFromId,
     note: input.note,
     now,
+    awaitingAgent: input.debtorProposal,
+    debtorId: input.debtorProposal ? input.proposedBy.id : counterTo ? signerOf(record, counterTo).id : null,
+    counterProposalOf: counterTo?.id ?? null,
   });
-  if (plan.withinScale) plan = await sendPlanForSignature(deps, record, plan, settings);
+  if (!input.debtorProposal && plan.withinScale)
+    plan = await sendPlanForSignature(deps, record, plan, settings);
 
   const amicable = noAmicableChanges();
   const superseded = plans.filter((candidate) => candidate.status === 'proposed');
   for (const old of superseded) {
-    amicable.plans.push({ row: { ...old, status: 'rejected', endedAt: now }, expected: old.version });
+    // La proposition du débiteur à laquelle le chargé répond est remplacée (annulée), les autres refusées.
+    const status = old.id === counterTo?.id ? 'cancelled' : 'rejected';
+    amicable.plans.push({
+      row: { ...old, status, awaitingAgent: false, endedAt: now },
+      expected: old.version,
+    });
   }
   amicable.plans.push({ row: plan, expected: null });
-  const who = input.debtorProposal ? 'le débiteur' : 'le chargé';
   const changes = noChanges();
+  const what = counterTo
+    ? `Contre-proposition du chargé à la proposition du débiteur : échéancier de ${formatXof(plan.total)} en ` +
+      `${plan.installments.length} échéances`
+    : `Échéancier de ${formatXof(plan.total)} en ${plan.installments.length} échéances proposé par ` +
+      (input.debtorProposal ? 'le débiteur' : 'le chargé');
+  const next = input.debtorProposal
+    ? ' : en attente de validation par le chargé du dossier'
+    : plan.withinScale
+      ? ' : dans le barème, protocole envoyé à la signature du débiteur'
+      : ' : hors barème, à valider par le superviseur puis le créancier';
   changes.evidence.push(
     evidenceEntry(deps.ids, record, now, input.actor, {
-      action: 'plan.proposed',
+      action: counterTo ? 'plan.counter_proposed' : 'plan.proposed',
       kind: 'plan',
-      summary:
-        `Échéancier de ${formatXof(plan.total)} en ${plan.installments.length} échéances proposé par ${who}` +
-        (renegotiatedFromId ? RENEGOTIATION_NOTE : '') +
-        (plan.withinScale
-          ? ' : dans le barème, protocole envoyé à la signature du débiteur'
-          : ' : hors barème, à valider par le superviseur puis le créancier'),
+      summary: what + (renegotiatedFromId ? RENEGOTIATION_NOTE : '') + next,
       amount: plan.total,
       ...(plan.documentId ? { ref: { type: 'document' as const, id: plan.documentId } } : {}),
     }),
   );
+  if (input.also) {
+    changes.audit.push(...input.also.audit);
+    changes.evidence.push(...input.also.evidence);
+  }
+  if (counterTo) {
+    // Le débiteur est prévenu, avec son lien : le détail et la suite sont dans son espace.
+    const first = plan.installments[0]!;
+    amicable.messages.push(
+      queuedMessage(deps.ids, {
+        caseId: record.id,
+        debtorId: signerOf(record, plan).id,
+        message: 'plan_countered',
+        purpose: 'plan_countered',
+        dedupeKey: `plan-countered:${plan.id}`,
+        notBefore: now,
+        refId: plan.id,
+        variables: {
+          total: amountText(plan.total),
+          installments: String(plan.installments.length),
+          first_due_on: longDay(first.dueDate),
+        },
+      }),
+    );
+  }
   await commitAction(deps, { touch: { caseId: record.id, at: now }, changes, amicable });
   await cancelDocuments(deps, superseded, 'Échéancier remplacé par une nouvelle proposition');
   return plan;
@@ -264,6 +319,13 @@ export class ApprovePaymentPlanUseCase {
       throw RecoveryErrors.invalid('decision', 'Valeur attendue : approve, reject.');
     }
     const note = optionalText('note', input.note, 1000);
+    if (awaitsAgent(plan)) {
+      throw CaseErrors.invalidTransition(
+        current.status,
+        'Cette proposition du débiteur attend d’abord la validation du chargé du dossier.',
+        current.stage,
+      );
+    }
     if (!awaitsReview(plan)) {
       const replay =
         input.decision === 'reject'
@@ -311,7 +373,10 @@ export class ApprovePaymentPlanUseCase {
           }),
         );
       } else {
-        next = await this.submitToCreditor(current, reviewed, settings, staff, changes, amicable);
+        next = await submitPlanToCreditor(this.deps, current, reviewed, settings, staff.userId, {
+          changes,
+          amicable,
+        });
       }
     }
     amicable.plans.push({ row: next, expected: plan.version });
@@ -326,50 +391,294 @@ export class ApprovePaymentPlanUseCase {
     await commitAction(this.deps, { touch: { caseId: current.id, at: now }, changes, amicable });
     return { ...next, version: plan.version + 1 };
   }
+}
 
-  private async submitToCreditor(
-    record: RecoveryCaseRecord,
-    plan: PlanRecord,
-    settings: FullSettings,
-    staff: Staff,
-    changes: ReturnType<typeof noChanges>,
-    amicable: AmicableChanges,
-  ): Promise<PlanRecord> {
+/**
+ * Échéancier hors barème validé par le superviseur, soumis au créancier (décision `plan_off_scale`,
+ * 3 jours, `recovery.decision.requested`) : un seul à la fois par dossier.
+ */
+async function submitPlanToCreditor(
+  deps: AmicableDeps,
+  record: RecoveryCaseRecord,
+  plan: PlanRecord,
+  settings: FullSettings,
+  reviewerId: string,
+  write: { changes: ReturnType<typeof noChanges>; amicable: AmicableChanges },
+): Promise<PlanRecord> {
+  const now = deps.clock.now();
+  if (await deps.amicable.pendingDecision(record.id, 'plan_off_scale')) {
+    throw CaseErrors.invalidTransition(
+      record.status,
+      'Un échéancier attend déjà la décision du créancier.',
+      record.stage,
+    );
+  }
+  const opened = openDecision('plan_off_scale', now, settings);
+  const decision = {
+    id: deps.ids.next(),
+    caseId: record.id,
+    kind: opened.kind,
+    status: opened.status,
+    payload: { planId: plan.id },
+    requestedBy: reviewerId,
+    requestedAt: now,
+    expiresAt: opened.expiresAt,
+    decidedAt: null,
+    decidedBy: null,
+    answer: null,
+  };
+  write.amicable.decisions.push({ row: decision, expected: null });
+  write.changes.events.push(decisionRequested(record, decision));
+  write.changes.evidence.push(
+    evidenceEntry(deps.ids, record, now, agentActor(reviewerId), {
+      action: 'decision.requested',
+      kind: 'decision',
+      summary:
+        `Échéancier hors barème (${plan.violations.join(', ') || 'barème refusé'}) validé par le superviseur, ` +
+        `soumis au créancier jusqu’au ${longDay(localDay(decision.expiresAt))}`,
+      amount: plan.total,
+    }),
+  );
+  return { ...plan, status: 'pending_creditor' };
+}
+
+/** Réponse du chargé à une proposition du débiteur (`ReviewDebtorPaymentPlanRequest.decision`). */
+const DEBTOR_PLAN_DECISIONS = ['approve', 'reject', 'counter_propose'] as const;
+type DebtorPlanDecision = (typeof DEBTOR_PLAN_DECISIONS)[number];
+
+/**
+ * Proposition du débiteur examinée par le chargé du dossier, ou le superviseur, l'administrateur
+ * (ReviewDebtorPaymentPlan) ; un chargé seul n'agit que sur ses dossiers. Toute proposition du débiteur
+ * attend cette réponse (« Ma journée », `plan_to_validate`) :
+ * - validée : dans le barème, le protocole part à la signature du débiteur ; hors barème, elle attend
+ *   le superviseur puis le créancier (validée par un superviseur ou un administrateur, elle part
+ *   directement au créancier : sa validation vaut celle du superviseur) ;
+ * - refusée avec un motif (3 à 500 caractères), montré au débiteur dans son espace ; le débiteur est
+ *   prévenu par message, avec son lien ;
+ * - remplacée par une contre-proposition du chargé, liée à elle (`counterProposalOf`) : la proposition
+ *   du débiteur est close (annulée) et la contre-proposition suit le circuit d'une proposition du
+ *   chargé ; le débiteur est prévenu par message, avec son lien.
+ * Rejouée : validation ou refus déjà faits rendent l'échéancier tel quel ; une contre-proposition
+ * rejouée avec la même clé rend la même contre-proposition.
+ */
+export class ReviewDebtorPaymentPlanUseCase {
+  constructor(private readonly deps: AmicableDeps) {}
+
+  async execute(input: {
+    planId: string;
+    decision: string;
+    reason: string;
+    terms: TermsInput | null;
+    note: string;
+    idempotencyKey: string;
+  }): Promise<PlanRecord> {
     const now = this.deps.clock.now();
-    if (await this.deps.amicable.pendingDecision(record.id, 'plan_off_scale')) {
+    const staff = requireStaff(DEBTOR_PLAN_REVIEWERS, BACKOFFICE_MFA_SECONDS, now.getTime());
+    const key = requireIdempotencyKey(input.idempotencyKey);
+    if (!UUID.test(input.planId ?? '')) throw AmicableErrors.planNotFound();
+    const plan = await this.deps.amicable.plan(input.planId.toLowerCase());
+    if (!plan) throw AmicableErrors.planNotFound();
+    let record: RecoveryCaseRecord;
+    try {
+      record = requireCaseInScope(await this.deps.cases.find(plan.caseId), staff);
+    } catch {
+      throw AmicableErrors.planNotFound();
+    }
+    if (!DEBTOR_PLAN_DECISIONS.includes(input.decision as DebtorPlanDecision)) {
+      throw RecoveryErrors.invalid('decision', 'Valeur attendue : approve, reject, counter_propose.');
+    }
+    const decision = input.decision as DebtorPlanDecision;
+    const note = optionalText('note', input.note, 1000);
+    const counterId = stableId('recovery-plan', record.id, 'counter', staff.userId, key);
+    if (decision === 'counter_propose') {
+      const known = await this.deps.amicable.plan(counterId);
+      if (known) return known;
+    }
+    if (plan.proposedBy.type !== 'debtor') {
       throw CaseErrors.invalidTransition(
         record.status,
-        'Un échéancier attend déjà la décision du créancier.',
+        'Seule une proposition du débiteur se valide ici : ApprovePaymentPlan pour celles du chargé.',
         record.stage,
       );
     }
-    const opened = openDecision('plan_off_scale', now, settings);
-    const decision = {
-      id: this.deps.ids.next(),
-      caseId: record.id,
-      kind: opened.kind,
-      status: opened.status,
-      payload: { planId: plan.id },
-      requestedBy: staff.userId,
-      requestedAt: now,
-      expiresAt: opened.expiresAt,
-      decidedAt: null,
-      decidedBy: null,
-      answer: null,
+    if (!awaitsAgent(plan)) {
+      const replay =
+        decision === 'reject'
+          ? plan.status === 'rejected' && plan.rejectionReason !== null
+          : decision === 'approve' && plan.status !== 'rejected' && plan.status !== 'cancelled';
+      if (replay) return plan;
+      throw CaseErrors.invalidTransition(
+        record.status,
+        'Cette proposition n’attend plus la validation du chargé.',
+        record.stage,
+      );
+    }
+    const reviewer = PLAN_REVIEWERS.some((role) => staff.roles.has(role));
+    switch (decision) {
+      case 'approve':
+        return this.approve(record, plan, staff, reviewer, note);
+      case 'reject':
+        return this.reject(record, plan, staff, input.reason, note);
+      default:
+        return this.counterPropose(record, plan, staff, counterId, input.terms, note);
+    }
+  }
+
+  private async approve(
+    record: RecoveryCaseRecord,
+    plan: PlanRecord,
+    staff: Staff,
+    reviewer: boolean,
+    note: string | null,
+  ): Promise<PlanRecord> {
+    const now = this.deps.clock.now();
+    requirePlanStage(record);
+    const { settings } = await loadSettings(this.deps.settings);
+    const changes = noChanges();
+    const amicable = noAmicableChanges();
+    const actor = agentActor(staff.userId);
+    const validated: PlanRecord = { ...plan, awaitingAgent: false };
+    let next: PlanRecord;
+    let summary: string;
+    if (plan.withinScale) {
+      next = await sendPlanForSignature(this.deps, record, validated, settings);
+      summary = 'dans le barème, protocole envoyé à la signature du débiteur';
+    } else if (reviewer) {
+      next = await submitPlanToCreditor(
+        this.deps,
+        record,
+        { ...validated, reviewedBy: staff.userId, reviewedAt: now },
+        settings,
+        staff.userId,
+        { changes, amicable },
+      );
+      summary = 'hors barème, validée par le superviseur et soumise au créancier';
+    } else {
+      next = validated;
+      summary = 'hors barème, à valider par le superviseur puis le créancier';
+    }
+    changes.evidence.unshift(
+      evidenceEntry(this.deps.ids, record, now, actor, {
+        action: 'plan.validated',
+        kind: 'plan',
+        summary: `Proposition d’échéancier du débiteur de ${formatXof(plan.total)} validée par le chargé : ${summary}`,
+        amount: plan.total,
+        ...(next.documentId ? { ref: { type: 'document' as const, id: next.documentId } } : {}),
+      }),
+    );
+    this.trace(record, plan, staff, 'approve', note, changes);
+    amicable.plans.push({ row: next, expected: plan.version });
+    await commitAction(this.deps, { touch: { caseId: record.id, at: now }, changes, amicable });
+    return { ...next, version: plan.version + 1 };
+  }
+
+  private async reject(
+    record: RecoveryCaseRecord,
+    plan: PlanRecord,
+    staff: Staff,
+    reasonInput: string,
+    note: string | null,
+  ): Promise<PlanRecord> {
+    const now = this.deps.clock.now();
+    requireOpen(record);
+    const reason = optionalText('reason', reasonInput, 500);
+    if (!reason || reason.length < 3) {
+      throw RecoveryErrors.invalid('reason', 'Motif du refus obligatoire (3 à 500 caractères).');
+    }
+    const next: PlanRecord = {
+      ...plan,
+      status: 'rejected',
+      awaitingAgent: false,
+      endedAt: now,
+      rejectionReason: reason,
     };
-    amicable.decisions.push({ row: decision, expected: null });
-    changes.events.push(decisionRequested(record, decision));
+    const changes = noChanges();
+    const amicable = noAmicableChanges();
     changes.evidence.push(
       evidenceEntry(this.deps.ids, record, now, agentActor(staff.userId), {
-        action: 'decision.requested',
-        kind: 'decision',
+        action: 'plan.rejected',
+        kind: 'plan',
         summary:
-          `Échéancier hors barème (${plan.violations.join(', ') || 'barème refusé'}) validé par le superviseur, ` +
-          `soumis au créancier jusqu’au ${longDay(localDay(decision.expiresAt))}`,
+          `Proposition d’échéancier du débiteur de ${formatXof(plan.total)} refusée par le chargé ; motif ` +
+          'communiqué au débiteur dans son espace',
         amount: plan.total,
       }),
     );
-    return { ...plan, status: 'pending_creditor' };
+    // Le débiteur est prévenu, avec son lien : le motif est dans son espace, pas dans le message.
+    amicable.messages.push(
+      queuedMessage(this.deps.ids, {
+        caseId: record.id,
+        debtorId: signerOf(record, plan).id,
+        message: 'plan_rejected',
+        purpose: 'plan_rejected',
+        dedupeKey: `plan-rejected:${plan.id}`,
+        notBefore: now,
+        refId: plan.id,
+      }),
+    );
+    this.trace(record, plan, staff, 'reject', note, changes);
+    amicable.plans.push({ row: next, expected: plan.version });
+    await commitAction(this.deps, { touch: { caseId: record.id, at: now }, changes, amicable });
+    return { ...next, version: plan.version + 1 };
+  }
+
+  private async counterPropose(
+    record: RecoveryCaseRecord,
+    plan: PlanRecord,
+    staff: Staff,
+    id: string,
+    terms: TermsInput | null,
+    note: string | null,
+  ): Promise<PlanRecord> {
+    if (!terms) throw RecoveryErrors.invalid('terms', 'Conditions de la contre-proposition obligatoires.');
+    const also = noChanges();
+    this.trace(record, plan, staff, 'counter_propose', null, also, id);
+    return proposePlan(this.deps, record, {
+      id,
+      terms,
+      note,
+      proposedBy: { type: 'agent', id: staff.userId },
+      actor: agentActor(staff.userId),
+      debtorProposal: false,
+      counterTo: plan,
+      also,
+    });
+  }
+
+  /** Audit de la décision ; la note du chargé, s'il en laisse une, entre au journal en note interne. */
+  private trace(
+    record: RecoveryCaseRecord,
+    plan: PlanRecord,
+    staff: Staff,
+    decision: DebtorPlanDecision,
+    note: string | null,
+    changes: ReturnType<typeof noChanges>,
+    counterId?: string,
+  ): void {
+    const now = this.deps.clock.now();
+    changes.audit.push({
+      actorId: staff.userId,
+      action: `plan.debtor_${decision}`,
+      entityType: 'recovery_case',
+      entityId: record.id,
+      at: now,
+      details: {
+        planId: plan.id,
+        total: plan.total,
+        withinScale: plan.withinScale,
+        ...(counterId ? { counterId } : {}),
+      },
+    });
+    if (note) {
+      changes.evidence.push(
+        evidenceEntry(this.deps.ids, record, now, agentActor(staff.userId), {
+          action: 'note.added',
+          kind: 'note',
+          summary: note,
+          internal: true,
+        }),
+      );
+    }
   }
 }
 
@@ -404,9 +713,11 @@ export class SimulateDebtorPaymentPlanUseCase {
 }
 
 /**
- * Proposition du débiteur depuis son espace (ProposeDebtorPaymentPlan, partie 7) : dans le barème,
- * acceptée aussitôt et envoyée à la signature (lien de document à son téléphone) ; hors barème,
- * transmise au chargé. Le créancier qui refuse tout échéancier : `RECOVERY_PLAN_OUT_OF_SCALE`.
+ * Proposition du débiteur depuis son espace (ProposeDebtorPaymentPlan, partie 7) : dans le barème ou
+ * non, elle attend la validation du chargé du dossier (« en attente de validation » dans son espace,
+ * `plan_to_validate` dans « Ma journée » du chargé), qui la valide, la refuse avec un motif ou y répond
+ * par une contre-proposition (ReviewDebtorPaymentPlan). Le créancier qui refuse tout échéancier :
+ * `RECOVERY_PLAN_OUT_OF_SCALE`.
  */
 export class ProposeDebtorPaymentPlanUseCase {
   constructor(private readonly deps: AmicableDeps) {}
@@ -642,8 +953,7 @@ export class RecordPlanSignatureUseCase {
         signedAt: signedAt.toISOString(),
       },
     });
-    const signer = plan.proposedBy.type === 'debtor' ? plan.proposedBy.id : null;
-    const debtorId = record.debtors.find((debtor) => debtor.id === signer)?.id ?? record.debtors[0]?.id;
+    const debtorId = record.debtors.length > 0 ? signerOf(record, plan).id : null;
     if (debtorId) {
       amicable.messages.push(
         queuedMessage(this.deps.ids, {

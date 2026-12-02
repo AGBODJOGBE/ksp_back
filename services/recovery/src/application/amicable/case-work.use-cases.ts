@@ -1,6 +1,6 @@
 import { addDays, localDay, localInstant, type LocalDay } from '../../domain/calendar';
 import { isWithinContactWindow, nextContactInstant } from '../../domain/contact-policy';
-import { amicableStepsDue, DEFAULT_AMICABLE_SEQUENCE } from '../../domain/progression';
+import { type AmicableStep, amicableStepsDue } from '../../domain/progression';
 import { newPromise } from '../../domain/promise';
 import { UUID } from '../cases/case-input';
 import { requireCaseInScope } from '../cases/case-access';
@@ -315,7 +315,8 @@ const MANUAL_TEMPLATES: Record<string, DebtorMessage> = {
 
 /**
  * Message au débiteur depuis un modèle validé (SendDebtorMessage, UC-RC-18) : dans la plage de contact
- * seulement (`RECOVERY_CONTACT_OUTSIDE_HOURS` sinon), lien personnel renouvelé, canal demandé ou ordre
+ * seulement (`RECOVERY_CONTACT_OUTSIDE_HOURS` sinon), lien personnel du débiteur (le même jusqu'à la
+ * clôture), canal demandé ou ordre
  * réglé du service. Le SMS n'est pas un canal de notification pour le débiteur (WhatsApp ou e-mail).
  * Rejoué avec la même clé, il rend l'entrée du journal sans renvoyer.
  */
@@ -413,10 +414,13 @@ const STEP_NOTES = {
   visit: 'Visite de relance amiable',
 } as const;
 
-/** Pas de la séquence de relance faits à la main : appel, courrier (ou e-mail), visite, depuis son jour. */
-function manualStepsDue(followUp: AmicableFollowUp, day: LocalDay) {
+/**
+ * Pas de la séquence de relance réglée faits à la main : appel, courrier (ou e-mail), visite, depuis son
+ * jour.
+ */
+function manualStepsDue(followUp: AmicableFollowUp, day: LocalDay, sequence: readonly AmicableStep[]) {
   const done = new Set(followUp.automaticSteps);
-  DEFAULT_AMICABLE_SEQUENCE.forEach((step, index) => {
+  sequence.forEach((step, index) => {
     if (step.action === 'message') done.add(index);
     const from = localInstant(addDays(localDay(followUp.startedAt), step.offsetDays), 0);
     const channels: readonly ContactChannelKind[] =
@@ -433,16 +437,17 @@ function manualStepsDue(followUp: AmicableFollowUp, day: LocalDay) {
       done.add(index);
     }
   });
-  return amicableStepsDue(localDay(followUp.startedAt), day, done).filter(
+  return amicableStepsDue(localDay(followUp.startedAt), day, done, sequence).filter(
     (step) => step.action !== 'message',
   );
 }
 
 /**
  * « Ma journée » du chargé (GetMyWorkQueue, 14.6) : rappels promis, promesses non tenues, échéances
- * manquées, pas de la relance amiable à faire (appels, courriers), rappels demandés par le débiteur,
- * contestations, sur ses dossiers ; un superviseur y voit aussi les échéanciers hors barème à valider.
- * Triée par échéance, jusqu'à la fin du jour demandé.
+ * manquées, pas de la séquence de relance réglée à faire (appels, courriers), rappels demandés par le
+ * débiteur, contestations, propositions d'échéancier du débiteur à valider, sur ses dossiers ; un
+ * superviseur y voit aussi les échéanciers hors barème à valider, et les propositions du débiteur des
+ * dossiers sans chargé. Triée par échéance, jusqu'à la fin du jour demandé.
  */
 export class GetMyWorkQueueUseCase {
   constructor(private readonly deps: AmicableDeps) {}
@@ -457,8 +462,9 @@ export class GetMyWorkQueueUseCase {
       { agentId: staff.userId, plansToValidate: reviewer },
       until,
     );
+    const { settings } = await loadSettings(this.deps.settings);
     for (const followUp of await this.deps.amicable.amicableFollowUps(staff.userId, 200)) {
-      for (const step of manualStepsDue(followUp, day)) {
+      for (const step of manualStepsDue(followUp, day, settings.amicableSequence)) {
         rows.push({
           kind: 'reminder_due',
           caseId: followUp.caseId,
@@ -468,7 +474,6 @@ export class GetMyWorkQueueUseCase {
       }
     }
     if (rows.length === 0) return [];
-    const { settings } = await loadSettings(this.deps.settings);
     const summaries = await summaryViews(
       this.deps,
       await this.deps.amicable.summaries([...new Set(rows.map((row) => row.caseId))]),

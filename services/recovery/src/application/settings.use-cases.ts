@@ -78,6 +78,13 @@ export function fullSettingsProblems(settings: FullSettings): { field: string; m
   return problems;
 }
 
+/**
+ * Réglages envoyés par le back-office : ceux ajoutés au contrat après coup (séquence de relance
+ * amiable, rappel avant échéance) peuvent manquer, ils restent alors inchangés.
+ */
+export type SettingsUpdate = Omit<FullSettings, 'amicableSequence' | 'installmentReminderDaysBefore'> &
+  Partial<Pick<FullSettings, 'amicableSequence' | 'installmentReminderDaysBefore'>>;
+
 /** Réglages du recouvrement (GetRecoverySettings) : administrateurs du métier. */
 export class GetSettingsUseCase {
   constructor(private readonly deps: SettingsDeps) {}
@@ -90,30 +97,40 @@ export class GetSettingsUseCase {
 
 /**
  * Modification des réglages (UpdateRecoverySettings, partie 17.1) : tous les réglages sont envoyés,
- * chacun dans ses bornes (`RECOVERY_SETTING_OUT_OF_BOUNDS`). Action sensible : double
- * authentification de moins de 10 minutes, tracée dans le journal d'audit.
+ * chacun dans ses bornes (`RECOVERY_SETTING_OUT_OF_BOUNDS`) ; la séquence de relance amiable et le
+ * rappel avant échéance, absents, restent inchangés. Action sensible : double authentification de
+ * moins de 10 minutes, tracée dans le journal d'audit.
  */
 export class UpdateSettingsUseCase {
   constructor(private readonly deps: SettingsDeps) {}
 
-  async execute(input: { settings: FullSettings }): Promise<StoredSettings> {
+  async execute(input: { settings: SettingsUpdate }): Promise<StoredSettings> {
     const now = this.deps.clock.now();
     const staff = requireStaff(RECOVERY_ADMINS, CRITICAL_MFA_SECONDS, now.getTime());
-    const problems = fullSettingsProblems(input.settings);
+    const before = await loadSettings(this.deps.settings);
+    const settings: FullSettings = {
+      ...input.settings,
+      amicableSequence: (input.settings.amicableSequence ?? before.settings.amicableSequence).map((step) => ({
+        offsetDays: step.offsetDays,
+        action: step.action,
+      })),
+      installmentReminderDaysBefore:
+        input.settings.installmentReminderDaysBefore ?? before.settings.installmentReminderDaysBefore,
+    };
+    const problems = fullSettingsProblems(settings);
     if (problems.length > 0) {
       const [first] = problems;
       throw RecoveryErrors.settingOutOfBounds(first!.field, problems.map((p) => p.message).join(' ; '));
     }
-    const before = await loadSettings(this.deps.settings);
-    await this.deps.settings.save(input.settings, staff.userId, now);
+    await this.deps.settings.save(settings, staff.userId, now);
     await this.deps.audit.record({
       actorId: staff.userId,
       action: 'settings.updated',
       entityType: 'recovery_settings',
       entityId: 'recovery',
-      details: { changed: changedKeys(before.settings, input.settings) },
+      details: { changed: changedKeys(before.settings, settings) },
     });
-    return { settings: input.settings, updatedAt: now, updatedBy: staff.userId };
+    return { settings, updatedAt: now, updatedBy: staff.userId };
   }
 }
 

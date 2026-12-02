@@ -374,6 +374,12 @@ const CONTEST =
  */
 const QUESTIONS = 'Une question ou un désaccord ? Écrivez-nous depuis votre lien personnel.';
 
+/**
+ * Le lien personnel du débiteur est le même dans tous les messages, valable tant que son dossier est
+ * ouvert (ADR-061 amendé le 2026-12-01) : aucun message ne lui donne de date de fin.
+ */
+const PERSONAL_LINK_VALIDITY = 'valable tant que votre dossier est ouvert, à ne transmettre à personne';
+
 export const RECOVERY_DIRECT_TEMPLATES: readonly TemplateDefinition[] = [
   {
     // Code d'accès à l'espace du débiteur : WhatsApp par le modèle d'authentification « Copier le
@@ -401,7 +407,6 @@ export const RECOVERY_DIRECT_TEMPLATES: readonly TemplateDefinition[] = [
       case_number: CASE_NUMBER,
       amount_due: AMOUNT,
       link: PERSONAL_LINK,
-      link_expires_on: TEXT,
     },
     (v) => ({
       subject: `Votre dossier ${v['case_number']} — ${v['creditor_name']}`,
@@ -412,7 +417,7 @@ export const RECOVERY_DIRECT_TEMPLATES: readonly TemplateDefinition[] = [
         'Depuis votre lien personnel, vous pouvez consulter le détail et les pièces, payer en une ou ' +
           'plusieurs fois, proposer un échéancier ou demander à être rappelé.',
         CONTEST,
-        `Votre lien (valable jusqu'au ${v['link_expires_on']}, à ne transmettre à personne) : ${v['link']}`,
+        `Votre lien (${PERSONAL_LINK_VALIDITY}) : ${v['link']}`,
         'KSP traite vos coordonnées pour ce seul dossier ; vous pouvez exercer vos droits sur vos ' +
           'données en nous écrivant depuis ce lien.',
       ),
@@ -461,7 +466,6 @@ export const RECOVERY_DIRECT_TEMPLATES: readonly TemplateDefinition[] = [
       case_number: CASE_NUMBER,
       amount: AMOUNT,
       link: PERSONAL_LINK,
-      expires_on: TEXT,
     },
     (v) => ({
       subject: `Paiement de ${v['amount']} — dossier ${v['case_number']}`,
@@ -469,8 +473,69 @@ export const RECOVERY_DIRECT_TEMPLATES: readonly TemplateDefinition[] = [
         politeGreeting(v),
         `Le Groupe KSP vous transmet le lien pour payer ${v['amount']} sur le dossier ` +
           `${v['case_number']} (pour le compte de ${v['creditor_name']}), par Mobile Money ou par carte.`,
-        `Lien valable jusqu'au ${v['expires_on']} : ${v['link']}`,
+        `Votre lien (${PERSONAL_LINK_VALIDITY}) : ${v['link']}`,
         'Un reçu vous est remis dès le paiement confirmé.',
+        QUESTIONS,
+      ),
+    }),
+  ),
+  debtor(
+    'recovery.debtor_installment_missed',
+    {
+      creditor_name: CREDITOR_NAME,
+      case_number: CASE_NUMBER,
+      amount: AMOUNT,
+      due_on: TEXT,
+      missed_limit: COUNT,
+      link: PERSONAL_LINK,
+    },
+    (v) => ({
+      subject: `Échéance du ${v['due_on']} non réglée — dossier ${v['case_number']}`,
+      text: lines(
+        politeGreeting(v),
+        `Le Groupe KSP constate que votre échéance de ${v['amount']} prévue le ${v['due_on']} (dossier ` +
+          `${v['case_number']}, pour le compte de ${v['creditor_name']}) n'a pas été réglée.`,
+        `Vous pouvez la régler dès maintenant par Mobile Money ou par carte : ${v['link']}`,
+        `Pour rappel, l'échéancier est rompu à partir de ${v['missed_limit'] === '1' ? '1 échéance manquée' : `${v['missed_limit']} échéances manquées`} ; ` +
+          'le recouvrement reprend alors son cours.',
+        'Si elle est déjà réglée, merci de ne pas tenir compte de ce message.',
+        QUESTIONS,
+      ),
+    }),
+  ),
+  debtor(
+    'recovery.debtor_plan_rejected',
+    { creditor_name: CREDITOR_NAME, case_number: CASE_NUMBER, link: PERSONAL_LINK },
+    (v) => ({
+      subject: `Votre proposition d'échéancier — dossier ${v['case_number']}`,
+      text: lines(
+        politeGreeting(v),
+        `Le Groupe KSP a examiné votre proposition d'échéancier pour le dossier ${v['case_number']} ` +
+          `(pour le compte de ${v['creditor_name']}) : elle n'a pas pu être acceptée.`,
+        `Le motif est indiqué dans votre espace, où vous pouvez faire une nouvelle proposition ou payer : ${v['link']}`,
+        QUESTIONS,
+      ),
+    }),
+  ),
+  debtor(
+    'recovery.debtor_plan_counter_proposed',
+    {
+      creditor_name: CREDITOR_NAME,
+      case_number: CASE_NUMBER,
+      total: AMOUNT,
+      installments: COUNT,
+      first_due_on: TEXT,
+      link: PERSONAL_LINK,
+    },
+    (v) => ({
+      subject: `Une autre proposition d'échéancier — dossier ${v['case_number']}`,
+      text: lines(
+        politeGreeting(v),
+        `En réponse à votre proposition, le Groupe KSP vous propose pour le dossier ${v['case_number']} ` +
+          `(pour le compte de ${v['creditor_name']}) un échéancier de ${v['total']} en ` +
+          `${v['installments'] === '1' ? '1 échéance' : `${v['installments']} échéances`}, ` +
+          `la première le ${v['first_due_on']}.`,
+        `Le détail et la suite sont dans votre espace : ${v['link']}`,
         QUESTIONS,
       ),
     }),

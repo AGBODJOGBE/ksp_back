@@ -20,6 +20,8 @@ function toAccess(row: AccessRow): StoredDebtorAccess {
     caseId: row.caseId,
     debtorId: row.debtorId,
     link: { issuedAt: row.createdAt, expiresAt: row.expiresAt, revokedAt: row.revokedAt },
+    tokenEnc: row.tokenEnc,
+    contactsFingerprint: row.contactsFingerprint,
     code:
       row.codeHash !== null && row.codeExpiresAt !== null
         ? { hash: row.codeHash, expiresAt: row.codeExpiresAt }
@@ -55,9 +57,10 @@ async function revokeAccesses(tx: Prisma.TransactionClient, ids: string[], at: D
 }
 
 /**
- * Liens et sessions du débiteur (ADR-061) : seules les empreintes des jetons et du code sont en base.
- * L'émission d'un lien se fait sous le verrou du débiteur ; chaque envoi de code, essai ou ouverture
- * de session, sous le verrou de la ligne du lien (ADR-050).
+ * Liens et sessions du débiteur (ADR-061) : empreintes des jetons et du code, et jeton du lien chiffré
+ * (ADR-063, chiffré par le cas d'usage) pour renvoyer le même lien. L'émission d'un lien se fait sous
+ * le verrou du débiteur ; chaque envoi de code, essai ou ouverture de session, sous le verrou de la
+ * ligne du lien (ADR-050).
  */
 @Injectable()
 export class PrismaDebtorAccessStore implements DebtorAccessStore {
@@ -68,17 +71,27 @@ export class PrismaDebtorAccessStore implements DebtorAccessStore {
     return row ? toAccess(row) : null;
   }
 
-  async issue(access: NewDebtorAccess): Promise<{ replaced: number } | null> {
+  async issue(
+    access: NewDebtorAccess,
+    keep?: (active: StoredDebtorAccess) => boolean,
+  ): Promise<{ replaced: number; kept: StoredDebtorAccess | null } | null> {
     return this.prisma.$transaction(async (tx) => {
-      // Verrou du débiteur : deux émissions simultanées ne laissent qu'un lien actif.
+      // Verrou du débiteur : deux émissions simultanées ne laissent qu'un lien actif, et la seconde
+      // reprend le lien que la première vient d'écrire.
       const debtor = await tx.$queryRaw<{ id: string }[]>`
         SELECT id FROM debtors
         WHERE id = ${access.debtorId}::uuid AND case_id = ${access.caseId}::uuid FOR UPDATE`;
       if (debtor.length === 0) return null;
       const active = await tx.debtorAccess.findMany({
         where: { caseId: access.caseId, debtorId: access.debtorId, revokedAt: null },
-        select: { id: true },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
+      if (keep && active.length === 1) {
+        const current = toAccess(active[0]!);
+        if (keep(current)) return { replaced: 0, kept: current };
+      } else if (keep) {
+        for (const row of active) keep(toAccess(row));
+      }
       await revokeAccesses(
         tx,
         active.map((row) => row.id),
@@ -90,12 +103,14 @@ export class PrismaDebtorAccessStore implements DebtorAccessStore {
           caseId: access.caseId,
           debtorId: access.debtorId,
           tokenHash: access.tokenHash,
+          tokenEnc: access.tokenEnc,
+          contactsFingerprint: access.contactsFingerprint,
           expiresAt: access.link.expiresAt,
           revokedAt: access.link.revokedAt,
           createdAt: access.link.issuedAt,
         },
       });
-      return { replaced: active.length };
+      return { replaced: active.length, kept: null };
     });
   }
 
@@ -120,7 +135,11 @@ export class PrismaDebtorAccessStore implements DebtorAccessStore {
 
   async restrict(scope: { caseId: string }, until: Date, at: Date): Promise<number> {
     const { count } = await this.prisma.debtorAccess.updateMany({
-      where: { caseId: scope.caseId, revokedAt: null, expiresAt: { gt: at } },
+      where: {
+        caseId: scope.caseId,
+        revokedAt: null,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: at } }],
+      },
       data: { expiresAt: until },
     });
     return count;
@@ -159,7 +178,9 @@ export class PrismaDebtorAccessStore implements DebtorAccessStore {
   async findSession(tokenHash: string): Promise<StoredDebtorSession | null> {
     const row = await this.prisma.debtorSession.findUnique({
       where: { tokenHash },
-      include: { access: { select: { caseId: true, debtorId: true, revokedAt: true } } },
+      include: {
+        access: { select: { caseId: true, debtorId: true, revokedAt: true, contactsFingerprint: true } },
+      },
     });
     if (!row) return null;
     return {
@@ -170,6 +191,7 @@ export class PrismaDebtorAccessStore implements DebtorAccessStore {
       expiresAt: row.expiresAt,
       revokedAt: row.revokedAt,
       accessRevokedAt: row.access.revokedAt,
+      contactsFingerprint: row.access.contactsFingerprint,
     };
   }
 
@@ -214,12 +236,13 @@ export class PrismaDebtorCaseReader implements DebtorCaseReader {
     const rows = await this.prisma.debtorContact.findMany({
       where: { debtorId, valid: true, channel: { in: ['phone', 'email'] } },
       orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
-      select: { id: true, channel: true, valueEnc: true },
+      select: { id: true, channel: true, valueEnc: true, valueIndex: true },
     });
     // Chaque valeur est chiffrée liée à sa ligne par le dépôt des dossiers (ADR-063).
     return rows.map((row) => ({
       channel: row.channel as EncryptedContact['channel'],
       valueEnc: row.valueEnc,
+      index: row.valueIndex,
       context: contactContext(row.id),
     }));
   }

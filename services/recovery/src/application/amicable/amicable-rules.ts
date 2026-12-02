@@ -49,6 +49,13 @@ export const CASE_WORKERS = [
 ] as const;
 /** Validation des échéanciers hors barème et file des échéanciers à valider. */
 export const PLAN_REVIEWERS = [ROLES.supervisor, ROLES.admin, ROLES.superAdmin] as const;
+/**
+ * Réponse à une proposition du débiteur (ReviewDebtorPaymentPlan) : le chargé du dossier, ou le
+ * superviseur, l'administrateur.
+ */
+export const DEBTOR_PLAN_REVIEWERS = [ROLES.agent, ROLES.supervisor, ROLES.admin, ROLES.superAdmin] as const;
+/** Remplacement du lien du débiteur à la demande (RenewDebtorLink) : chargé et superviseurs. */
+export const LINK_RENEWERS = DEBTOR_PLAN_REVIEWERS;
 /** Changement d'étape : superviseurs et juriste ; saut d'étape (R-PR-03) : juriste et administrateurs. */
 export const STAGE_CHANGERS = [ROLES.supervisor, ROLES.admin, ROLES.superAdmin, ROLES.legal] as const;
 export const STAGE_SKIPPERS = [ROLES.legal, ROLES.admin, ROLES.superAdmin] as const;
@@ -138,10 +145,16 @@ export function mainDebtor(record: RecoveryCaseRecord): DebtorData {
   return debtor;
 }
 
-/** Signataire du protocole : le débiteur qui a proposé l'échéancier, sinon le débiteur principal. */
-export function signerOf(record: RecoveryCaseRecord, plan: Pick<PlanRecord, 'proposedBy'>): DebtorData {
-  const proposer = plan.proposedBy.type === 'debtor' ? plan.proposedBy.id : null;
-  return record.debtors.find((debtor) => debtor.id === proposer) ?? mainDebtor(record);
+/**
+ * Signataire du protocole : le débiteur concerné (auteur de la proposition, destinataire d'une
+ * contre-proposition), sinon le débiteur principal.
+ */
+export function signerOf(
+  record: RecoveryCaseRecord,
+  plan: Pick<PlanRecord, 'proposedBy'> & Partial<Pick<PlanRecord, 'debtorId'>>,
+): DebtorData {
+  const concerned = plan.debtorId ?? (plan.proposedBy.type === 'debtor' ? plan.proposedBy.id : null);
+  return record.debtors.find((debtor) => debtor.id === concerned) ?? mainDebtor(record);
 }
 
 /** Étapes où un échéancier se négocie : règle du domaine (mise en demeure comprise). */
@@ -221,8 +234,25 @@ export function renegotiationOf(plans: readonly PlanRecord[]): { renegotiatedFro
 export const isPlanPending = (plan: PlanRecord) =>
   plan.status === 'proposed' || plan.status === 'pending_creditor';
 
-/** Échéancier à valider par le superviseur : proposé hors barème, pas encore envoyé à la signature. */
-export const awaitsReview = (plan: PlanRecord) => plan.status === 'proposed' && plan.documentId === null;
+/**
+ * Échéancier à valider par le superviseur : proposé hors barème (par le chargé, ou par le débiteur et
+ * validé par le chargé), pas encore envoyé à la signature.
+ */
+export const awaitsReview = (plan: PlanRecord) =>
+  plan.status === 'proposed' && plan.documentId === null && !plan.awaitingAgent;
+
+/** Proposition du débiteur en attente du chargé du dossier (ReviewDebtorPaymentPlan). */
+export const awaitsAgent = (plan: PlanRecord) => plan.status === 'proposed' && plan.awaitingAgent;
+
+/** Qui doit agir sur un échéancier (`PaymentPlan.awaiting` du contrat) ; null : personne. */
+export type PlanAwaiting = 'agent' | 'supervisor' | 'creditor' | 'debtor_signature';
+
+export function planAwaiting(plan: PlanRecord): PlanAwaiting | null {
+  if (plan.status === 'pending_creditor') return 'creditor';
+  if (plan.status !== 'proposed') return null;
+  if (plan.awaitingAgent) return 'agent';
+  return plan.documentId === null ? 'supervisor' : 'debtor_signature';
+}
 
 /**
  * Protocole d'accord produit depuis le modèle de document et envoyé à la signature du débiteur, par

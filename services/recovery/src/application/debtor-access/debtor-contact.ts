@@ -1,9 +1,35 @@
 import { tryNormalizePhone } from '@ksp/platform';
 import { type PersonalData } from '../ports';
-import { type EncryptedContact } from './debtor-access.ports';
+import { type DebtorSecrets, type EncryptedContact } from './debtor-access.ports';
 
 /** Contexte de chiffrement des coordonnées des débiteurs (colonne `debtor_contacts.value_enc`, ADR-063). */
 export const DEBTOR_CONTACT_CONTEXT = 'debtor_contacts.value';
+
+/**
+ * Contexte de chiffrement du jeton d'un lien du débiteur (colonne `debtor_accesses.token_enc`,
+ * ADR-063), lié à sa ligne : un jeton chiffré copié sur une autre ligne ne se déchiffre pas.
+ */
+export const debtorTokenContext = (accessId: string) => `debtor_accesses.token:${accessId}`;
+
+/**
+ * Empreinte des coordonnées valables du débiteur (téléphones et e-mails), gardée avec son lien : quand
+ * l'une change, le lien est remplacé (ADR-061 amendé). Calculée sur les index aveugles (ADR-063),
+ * jamais sur les valeurs en clair, et indépendante de l'ordre.
+ */
+export function contactsFingerprint(
+  contacts: readonly EncryptedContact[],
+  personalData: PersonalData,
+  secrets: Pick<DebtorSecrets, 'fingerprint'>,
+): string {
+  const parts = contacts.map((contact) => {
+    if (contact.index) return `${contact.channel}:${contact.index}`;
+    const value = personalData.decrypt(contact.valueEnc, contact.context ?? DEBTOR_CONTACT_CONTEXT);
+    const index =
+      contact.channel === 'phone' ? personalData.phoneIndex(value) : personalData.emailIndex(value);
+    return `${contact.channel}:${index}`;
+  });
+  return secrets.fingerprint(parts);
+}
 
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,253}\.[^\s@]{2,}$/;
 

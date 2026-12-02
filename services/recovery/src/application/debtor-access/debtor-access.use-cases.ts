@@ -34,6 +34,7 @@ import {
   type StoredDebtorAccess,
 } from './debtor-access.ports';
 import { type CodeRecipient, codeRecipient } from './debtor-contact';
+import { DebtorLinks } from './debtor-links.service';
 
 /**
  * Accès du débiteur sans compte (partie 7, 17.3 ; ADR-061) : aperçu du lien, code envoyé à chaque
@@ -78,7 +79,8 @@ function accessMode(
 
 /**
  * Lien utilisable : jeton bien formé et connu, lien ni révoqué ni expiré, débiteur toujours dans un
- * dossier actif ou suspendu, ou clos depuis moins de N jours (lecture seule). Sinon
+ * dossier actif ou suspendu, ou clos depuis moins de N jours (lecture seule), coordonnées du débiteur
+ * inchangées depuis l'émission du lien (sinon il est révoqué avec ses sessions, ADR-061 amendé). Sinon
  * `RECOVERY_DEBTOR_LINK_INVALID`, la même erreur dans tous les cas.
  */
 async function usableLink(
@@ -92,6 +94,7 @@ async function usableLink(
   if (!access || !checkLink(access.link, now).ok) throw DebtorAccessErrors.linkInvalid();
   const caseDebtor = await reader.caseDebtor(access.caseId, access.debtorId);
   if (!caseDebtor || !accessMode(deps, caseDebtor, now)) throw DebtorAccessErrors.linkInvalid();
+  if (await new DebtorLinks(deps).revokeIfContactsChanged(access)) throw DebtorAccessErrors.linkInvalid();
   return { access, caseDebtor };
 }
 
@@ -141,7 +144,8 @@ const CHANNEL_LABELS: Record<CodeRecipient['channel'], string> = { whatsapp: 'Wh
 
 /**
  * Aperçu du lien (OpenDebtorAccess) : nom du créancier, coordonnée masquée où partira le code et fin
- * de validité du lien ; rien d'autre avant le code (R-DB-01). Chaque ouverture est écrite au journal.
+ * de validité du lien (null : valable jusqu'à la clôture du dossier) ; rien d'autre avant le code
+ * (R-DB-01). Chaque ouverture est écrite au journal.
  */
 export class OpenDebtorAccessUseCase {
   constructor(private readonly deps: DebtorAccessDeps) {}
@@ -149,7 +153,7 @@ export class OpenDebtorAccessUseCase {
   async execute(input: { token: string }): Promise<{
     creditorName: string;
     contactMasked: string;
-    linkExpiresAt: Date;
+    linkExpiresAt: Date | null;
   }> {
     requireCaller(GATEWAY_CALLERS);
     const now = this.deps.clock.now();
@@ -358,14 +362,17 @@ export type DebtorSessionUse = 'read' | 'write';
 /**
  * Session du débiteur (en-tête X-Debtor-Session, transmis par la gateway en métadonnée
  * `x-debtor-session`), vérifiée à chaque appel : la gateway ne la vérifie pas. Absente, mal formée,
- * inconnue, expirée, fermée, révoquée avec son lien (renouvelé, accès fermé), ou dossier qui n'est
- * plus ouvert au débiteur : `RECOVERY_DEBTOR_SESSION_INVALID` (401), toujours la même erreur. Dossier
+ * inconnue, expirée, fermée, révoquée avec son lien (remplacé, accès fermé), coordonnées du débiteur
+ * changées depuis l'émission du lien (lien et sessions révoqués), ou dossier qui n'est plus ouvert au
+ * débiteur : `RECOVERY_DEBTOR_SESSION_INVALID` (401), toujours la même erreur. Dossier
  * clos depuis moins de N jours : lecture seule, une écriture répond `RECOVERY_INVALID_TRANSITION`
  * (statut `closed`). Les méthodes de la session s'en servent pour ne lire et n'écrire que ce dossier
  * et ce débiteur.
  */
 export class ResolveDebtorSessionUseCase {
-  constructor(private readonly deps: Pick<DebtorAccessDeps, 'debtorAccess' | 'clock'>) {}
+  constructor(
+    private readonly deps: Pick<DebtorAccessDeps, 'debtorAccess' | 'personalData' | 'clock' | 'ids'>,
+  ) {}
 
   async execute(input: { sessionToken: string | null; use?: DebtorSessionUse }): Promise<DebtorSessionScope> {
     requireCaller(GATEWAY_CALLERS);
@@ -385,6 +392,13 @@ export class ResolveDebtorSessionUseCase {
     const caseDebtor = await reader.caseDebtor(session.caseId, session.debtorId);
     const mode = caseDebtor ? accessMode(this.deps, caseDebtor, now) : null;
     if (!mode) throw DebtorAccessErrors.sessionInvalid();
+    const changed = await new DebtorLinks(this.deps).revokeIfContactsChanged({
+      id: session.accessId,
+      caseId: session.caseId,
+      debtorId: session.debtorId,
+      contactsFingerprint: session.contactsFingerprint,
+    });
+    if (changed) throw DebtorAccessErrors.sessionInvalid();
     if (mode === 'read_only' && (input.use ?? 'write') === 'write') throw DebtorAccessErrors.readOnly();
     return {
       caseId: session.caseId,

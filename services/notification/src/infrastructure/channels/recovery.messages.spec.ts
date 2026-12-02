@@ -364,7 +364,6 @@ describe('messages directs au débiteur (ADR-061)', () => {
       case_number: 'RC-000123',
       amount_due: `500${NBSP}000${NBSP}FCFA`,
       link: 'https://ksp.bj/recouvrement/abc',
-      link_expires_on: '20 décembre 2026',
     },
     'recovery.debtor_reminder': {
       creditor_name: 'SARL Bénin Propre',
@@ -384,7 +383,27 @@ describe('messages directs au débiteur (ADR-061)', () => {
       case_number: 'RC-000123',
       amount: `100${NBSP}000${NBSP}FCFA`,
       link: 'https://ksp.bj/payer/abc',
-      expires_on: '5 décembre 2026',
+    },
+    'recovery.debtor_installment_missed': {
+      creditor_name: 'SARL Bénin Propre',
+      case_number: 'RC-000123',
+      amount: `100${NBSP}000${NBSP}FCFA`,
+      due_on: '5 décembre 2026',
+      missed_limit: '2',
+      link: 'https://ksp.bj/recouvrement/abc',
+    },
+    'recovery.debtor_plan_rejected': {
+      creditor_name: 'SARL Bénin Propre',
+      case_number: 'RC-000123',
+      link: 'https://ksp.bj/recouvrement/abc',
+    },
+    'recovery.debtor_plan_counter_proposed': {
+      creditor_name: 'SARL Bénin Propre',
+      case_number: 'RC-000123',
+      total: `300${NBSP}000${NBSP}FCFA`,
+      installments: '3',
+      first_due_on: '5 décembre 2026',
+      link: 'https://ksp.bj/recouvrement/abc',
     },
     'recovery.debtor_plan_confirmed': {
       creditor_name: 'SARL Bénin Propre',
@@ -457,6 +476,55 @@ describe('messages directs au débiteur (ADR-061)', () => {
       }
     },
   );
+
+  it('lien personnel : valable jusqu’à la clôture, aucune date de fin dans les messages', () => {
+    for (const code of ['recovery.debtor_mandate_notice', 'recovery.debtor_payment_link']) {
+      const text = findTemplate(code)!.render!(VARIABLES[code]!).text;
+      expect(text).toContain('valable tant que votre dossier est ouvert');
+      expect(text).not.toMatch(/valable jusqu/);
+    }
+  });
+
+  it('échéance manquée : montant, date, lien de paiement et seuil de rupture, sans donnée superflue', () => {
+    const variables = VARIABLES['recovery.debtor_installment_missed']!;
+    const rendered = findTemplate('recovery.debtor_installment_missed')!.render!(variables);
+    expect(rendered.subject).toBe('Échéance du 5 décembre 2026 non réglée — dossier RC-000123');
+    expect(rendered.text).toContain(`votre échéance de 100${NBSP}000${NBSP}FCFA prévue le 5 décembre 2026`);
+    expect(rendered.text).toContain('https://ksp.bj/recouvrement/abc');
+    expect(rendered.text).toContain('rompu à partir de 2 échéances manquées');
+    expect(
+      findTemplate('recovery.debtor_installment_missed')!.render!({ ...variables, missed_limit: '1' }).text,
+    ).toContain('rompu à partir de 1 échéance manquée');
+    expect(
+      invalidVariables(findTemplate('recovery.debtor_installment_missed')!, {
+        ...variables,
+        missed_limit: '',
+      }),
+    ).toEqual(['missed_limit']);
+    expect(WHATSAPP_EVENT_TEMPLATES['recovery.debtor_installment_missed']!.parameters(variables)).toEqual([
+      'Madame, Monsieur',
+      `100${NBSP}000${NBSP}FCFA`,
+      '5 décembre 2026',
+      'RC-000123',
+      'SARL Bénin Propre',
+      'https://ksp.bj/recouvrement/abc',
+      '2',
+    ]);
+  });
+
+  it('refus et contre-proposition d’échéancier : le motif reste dans l’espace du débiteur', () => {
+    const rejected = findTemplate('recovery.debtor_plan_rejected')!.render!(
+      VARIABLES['recovery.debtor_plan_rejected']!,
+    ).text;
+    expect(rejected).toContain("n'a pas pu être acceptée");
+    expect(rejected).toContain('Le motif est indiqué dans votre espace');
+    const countered = findTemplate('recovery.debtor_plan_counter_proposed')!.render!(
+      VARIABLES['recovery.debtor_plan_counter_proposed']!,
+    ).text;
+    expect(countered).toContain(
+      `un échéancier de 300${NBSP}000${NBSP}FCFA en 3 échéances, la première le 5 décembre 2026`,
+    );
+  });
 
   it('code d’accès : jamais dans l’objet de l’e-mail', () => {
     const rendered = findTemplate('recovery.debtor_access_code')!.render!(

@@ -2,14 +2,8 @@ import { automaticChannelOf, isAutomaticMessageAllowed } from '../../domain/amic
 import { localDay, type LocalDay } from '../../domain/calendar';
 import { advanceStage } from '../../domain/case';
 import { installmentStatus, payInstallments, planProgress, remindersDue } from '../../domain/payment-plan';
-import {
-  amicableStepsDue,
-  DEFAULT_AMICABLE_SEQUENCE,
-  nextProgression,
-  planDefaultedMove,
-} from '../../domain/progression';
+import { amicableStepsDue, nextProgression, planDefaultedMove } from '../../domain/progression';
 import { evaluatePromise } from '../../domain/promise';
-import { FIXED_RULES } from '../../domain/settings';
 import { evidenceEntry, SYSTEM, upcomingHolidays } from '../cases/case-rules';
 import { noChanges, type RecoveryCaseRecord } from '../cases/ports';
 import { type FullSettings } from '../ports';
@@ -22,7 +16,14 @@ import {
   type PlanRecord,
   type PromiseRecord,
 } from './amicable.ports';
-import { applyStageMove, caseRef, coordinatesOf, isPlanPending, mainDebtor } from './amicable-rules';
+import {
+  applyStageMove,
+  caseRef,
+  coordinatesOf,
+  isPlanPending,
+  mainDebtor,
+  signerOf,
+} from './amicable-rules';
 import { expirePendingDecision } from './decisions.use-cases';
 import {
   amountText,
@@ -40,6 +41,8 @@ const MAX_PAGES = 20;
 export interface AmicableReport {
   /** Premiers contacts mis en file (notification du mandat). */
   noticesQueued: number;
+  /** Messages au débiteur mis en file après une échéance manquée. */
+  missedNoticesQueued: number;
   messagesSent: number;
   messagesCancelled: number;
   /** Messages en échec définitif (aucune coordonnée, essais épuisés). */
@@ -61,6 +64,7 @@ export interface AmicableReport {
 
 const emptyReport = (): AmicableReport => ({
   noticesQueued: 0,
+  missedNoticesQueued: 0,
   messagesSent: 0,
   messagesCancelled: 0,
   messagesFailed: 0,
@@ -104,15 +108,18 @@ async function eachPage<T>(
  * 1. premier contact : chaque dossier accepté (étape de notification) met en file la notification du
  *    mandat au débiteur principal, avec son lien personnel ;
  * 2. échéanciers signés : échéances déduites des encaissements (lecture seule), échéance manquée
- *    après la grâce (`recovery.plan.installment_missed`), échéancier soldé, ou rompu à 2 échéances
- *    manquées, 1 après une renégociation (`recovery.plan.defaulted`, relance amiable, ou retour à la
- *    mise en demeure si elle était faite) ; rappels 3 jours avant et le jour de chaque échéance ;
+ *    après la grâce (`recovery.plan.installment_missed`, et message au débiteur avec le montant, la
+ *    date, son lien de paiement et le seuil de rupture, si l'échéancier n'est pas rompu du même coup),
+ *    échéancier soldé, ou rompu à 2 échéances manquées, 1 après une renégociation
+ *    (`recovery.plan.defaulted`, relance amiable, ou retour à la mise en demeure si elle était faite) ;
+ *    rappels N jours avant (réglage, 3 ; 0 : aucun) et le jour de chaque échéance ;
  * 3. promesses tenues par les encaissements, ou non tenues le lendemain (relance du débiteur) ;
  * 4. avancement : notification sans suite après 8 jours → relance amiable (sauf échéancier en cours
- *    d'accord) ; pas automatiques de la relance (message J0, e-mail J7) ; relance amiable échue →
- *    mise en demeure proposée au superviseur (faite ensuite par le juriste) ;
+ *    d'accord) ; pas automatiques de la séquence de relance réglée (message J0, e-mail J7 par défaut) ;
+ *    relance amiable échue → mise en demeure proposée au superviseur (faite ensuite par le juriste) ;
  * 5. décisions du créancier échues, remises non utilisées à leur date ;
- * 6. envoi des messages en file, dans la plage de contact et hors jours fériés, lien renouvelé.
+ * 6. envoi des messages en file, dans la plage de contact et hors jours fériés, avec le lien du
+ *    débiteur (le même jusqu'à la clôture).
  * Plusieurs instances peuvent tourner : écritures conditionnées (version, statut lu), messages
  * réservés avant l'envoi, clés de dédoublonnage.
  */
@@ -220,8 +227,10 @@ export class WatchAmicableUseCase {
     const missedCount = installments.filter((installment) => installment.status === 'missed').length;
     const changes = noChanges();
     const amicable = noAmicableChanges();
+    const newlyMissed: typeof installments = [];
     for (const [index, installment] of installments.entries()) {
       if (installment.status !== 'missed' || plan.installments[index]!.status === 'missed') continue;
+      newlyMissed.push(installment);
       const left = installment.amount - installment.paidAmount;
       changes.events.push({
         type: 'recovery.plan.installment_missed',
@@ -284,14 +293,37 @@ export class WatchAmicableUseCase {
       }
       report.plansDefaulted += 1;
     } else if (record.status === 'active') {
-      for (const reminder of remindersDue(installments, today, FIXED_RULES.installmentReminderDaysBefore)) {
+      // Échéance manquée, échéancier pas encore rompu : le débiteur est prévenu (un message par échéance).
+      const missedLimit = plan.renegotiatedFromId !== null ? 1 : settings.missedInstallmentsBeforeAmicable;
+      for (const installment of newlyMissed) {
+        const dedupeKey = `installment-missed:${installment.id}`;
+        if (await this.deps.amicable.message(dedupeKey)) continue;
+        amicable.messages.push(
+          queuedMessage(this.deps.ids, {
+            caseId: record.id,
+            debtorId: signerOf(record, plan).id,
+            message: 'installment_missed',
+            purpose: 'installment_missed',
+            dedupeKey,
+            notBefore: now,
+            refId: installment.id,
+            variables: {
+              amount: amountText(installment.amount - installment.paidAmount),
+              due_on: longDay(installment.dueDate),
+              missed_limit: String(missedLimit),
+            },
+          }),
+        );
+        report.missedNoticesQueued += 1;
+      }
+      for (const reminder of remindersDue(installments, today, settings.installmentReminderDaysBefore)) {
         const installment = installments.find((candidate) => candidate.rank === reminder.rank)!;
         const dedupeKey = `installment:${installment.id}:${reminder.kind}`;
         if (await this.deps.amicable.message(dedupeKey)) continue;
         amicable.messages.push(
           queuedMessage(this.deps.ids, {
             caseId: record.id,
-            debtorId: mainDebtor(record).id,
+            debtorId: signerOf(record, plan).id,
             message: 'installment_reminder',
             purpose: 'installment_reminder',
             dedupeKey,
@@ -420,7 +452,9 @@ export class WatchAmicableUseCase {
       );
       const amicable = noAmicableChanges();
       const transitionId = changes.stageTransitions[0]!.id;
-      amicable.messages.push(...this.stepMessages(next, transitionId, localDay(now), localDay(now), now));
+      amicable.messages.push(
+        ...this.stepMessages(next, transitionId, localDay(now), localDay(now), now, settings),
+      );
       const outcome = await this.deps.amicable.commit({ record: next, changes, amicable });
       if (outcome === 'saved') report.stagesAdvanced += 1;
       return;
@@ -453,23 +487,28 @@ export class WatchAmicableUseCase {
       localDay(start.at),
       localDay(now),
       now,
+      settings,
     )) {
       if (!(await this.deps.amicable.message(message.dedupeKey))) amicable.messages.push(message);
     }
     if (amicable.messages.length > 0) await this.deps.amicable.commit({ changes: noChanges(), amicable });
   }
 
-  /** Pas automatiques de la relance amiable dus à ce jour : message (J0), e-mail (J7) si le débiteur en a un. */
+  /**
+   * Pas automatiques de la séquence de relance réglée, dus à ce jour : message (J0 par défaut), courrier
+   * ou e-mail (J7) parti seul par e-mail si le débiteur en a un.
+   */
   private stepMessages(
     record: RecoveryCaseRecord,
     transitionId: string,
     startedOn: LocalDay,
     today: LocalDay,
     now: Date,
+    settings: FullSettings,
   ): DebtorMessageRecord[] {
     const debtor = mainDebtor(record);
     const hasEmail = coordinatesOf(debtor).email !== null;
-    return amicableStepsDue(startedOn, today, new Set(), DEFAULT_AMICABLE_SEQUENCE).flatMap((step) => {
+    return amicableStepsDue(startedOn, today, new Set(), settings.amicableSequence).flatMap((step) => {
       const channel = automaticChannelOf(step.action, hasEmail);
       if (channel === null) return [];
       return [
@@ -562,6 +601,7 @@ export class WatchAmicableUseCase {
           message.refId !== null && (await this.deps.amicable.promise(message.refId))?.status === 'broken'
         );
       case 'installment_reminder':
+      case 'installment_missed':
         return (await this.deps.amicable.plans(record.id)).some(
           (plan) =>
             plan.status === 'signed' &&

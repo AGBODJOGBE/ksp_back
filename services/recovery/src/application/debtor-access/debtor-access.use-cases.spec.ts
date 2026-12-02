@@ -1,5 +1,5 @@
 import { type AppError } from '@ksp/platform';
-import { checkLink, issueLink } from '../../domain/debtor-access';
+import { checkLink, openCaseLink } from '../../domain/debtor-access';
 import { type Directory } from '../ports';
 import { DEFAULT_FULL_SETTINGS } from '../settings.use-cases';
 import { RecoveryErrors, unwrap } from '../shared/errors';
@@ -108,15 +108,29 @@ describe('accès du débiteur sans compte (ADR-061)', () => {
     addDebtor();
   });
 
-  describe('émission du lien (DebtorLinks)', () => {
-    it('jeton de 32 octets en base64url, adresse du portail, 30 jours ; seule l’empreinte est gardée', async () => {
+  describe('émission du lien (DebtorLinks, ADR-061 amendé)', () => {
+    /** Change le téléphone du débiteur (nouvelle coordonnée chiffrée). */
+    const changePhone = (phone: string) => {
+      const debtor = deps.debtorAccess.reader.debtors.get(DEBTOR_ID)!;
+      debtor.contacts = debtor.contacts.map((contact) =>
+        contact.channel === 'phone'
+          ? { ...contact, valueEnc: personal.encrypt(phone, DEBTOR_CONTACT_CONTEXT) }
+          : contact,
+      );
+    };
+
+    it('jeton de 32 octets en base64url, adresse du portail, valable jusqu’à la clôture ; chiffré en base', async () => {
       const link = await issue();
       expect(link.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
       expect(link.url).toBe(`https://ksp.bj/recouvrement/${link.token}`);
-      expect(link.expiresAt).toEqual(after(30 * DAY));
-      expect(link.renewed).toBe(false);
+      expect(link).toMatchObject({ expiresAt: null, renewed: false, reused: false });
       const [row] = [...deps.debtorAccess.store.rows.values()];
       expect(row!.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+      // Jeton chiffré lié à sa ligne (ADR-063) : jamais en clair.
+      expect(row!.access.tokenEnc).toBe(
+        personal.encrypt(link.token, `debtor_accesses.token:${link.accessId}`),
+      );
+      expect(row!.access.contactsFingerprint).toMatch(/^[0-9a-f]{64}$/);
       expect(JSON.stringify(row)).not.toContain(link.token);
       expect(deps.debtorAccess.journal.events).toEqual([
         expect.objectContaining({
@@ -125,12 +139,29 @@ describe('accès du débiteur sans compte (ADR-061)', () => {
           actorType: 'system',
           actorId: null,
           action: 'debtor_link_issued',
-          summary: 'Lien personnel du débiteur émis, valable 30 jours.',
+          summary: 'Lien personnel du débiteur émis, valable jusqu’à la clôture du dossier.',
         }),
       ]);
     });
 
-    it('validité réglable (debtorLinkDays) ; adresse sans barre finale en double', async () => {
+    it('le même lien dans deux messages : même jeton, aucune session révoquée, rien de plus au journal', async () => {
+      const first = await issue();
+      const session = await sessionFor(first.token);
+      setNow(after(10 * MINUTE));
+      const second = await issue();
+      expect(second).toMatchObject({
+        accessId: first.accessId,
+        token: first.token,
+        url: first.url,
+        renewed: false,
+        reused: true,
+      });
+      await expect(resolve(session)).resolves.toMatchObject({ caseId: CASE_ID, debtorId: DEBTOR_ID });
+      expect(actions().filter((action) => action === 'debtor_link_issued')).toHaveLength(1);
+      expect(deps.debtorAccess.store.rows.size).toBe(1);
+    });
+
+    it('encore valable après 90 jours de dossier ouvert ; debtorLinkDays (obsolète) sans effet', async () => {
       deps.settings.row = {
         values: { ...DEFAULT_FULL_SETTINGS, debtorLinkDays: 7 },
         updatedAt: NOW,
@@ -138,25 +169,83 @@ describe('accès du débiteur sans compte (ADR-061)', () => {
       };
       deps.debtorAccess.baseUrl = 'https://ksp.bj/recouvrement/';
       const link = await issue();
-      expect(link.expiresAt).toEqual(after(7 * DAY));
       expect(link.url).toBe(`https://ksp.bj/recouvrement/${link.token}`);
+      setNow(after(90 * DAY));
+      await expect(open(link.token)).resolves.toMatchObject({ linkExpiresAt: null });
+      await expect(sessionFor(link.token)).resolves.toMatch(/^[A-Za-z0-9_-]{43}$/);
+      setNow(after(91 * DAY));
+      await expect(issue()).resolves.toMatchObject({ token: link.token, reused: true });
     });
 
-    it('renouvelé à chaque relance : nouveau jeton, l’ancien lien et ses sessions révoqués', async () => {
+    it('téléphone changé : l’ancien lien et ses sessions révoqués, un nouveau au message suivant', async () => {
       const first = await issue();
       const session = await sessionFor(first.token);
+      changePhone('+2290197000999');
       setNow(after(DAY));
       const second = await issue();
-      expect(second).toMatchObject({ renewed: true, expiresAt: after(31 * DAY) });
+      expect(second).toMatchObject({ renewed: true, reused: false, expiresAt: null });
       expect(second.token).not.toBe(first.token);
       expect(deps.debtorAccess.journal.events.at(-1)?.summary).toBe(
-        'Lien personnel du débiteur renouvelé, valable 30 jours ; le précédent est révoqué.',
+        'Lien personnel du débiteur remplacé (un téléphone ou un e-mail du débiteur a changé), valable ' +
+          'jusqu’à la clôture du dossier ; le précédent est révoqué avec ses sessions.',
       );
       expect((await rejection(open(first.token))).code).toBe('RECOVERY_DEBTOR_LINK_INVALID');
       expect((await rejection(resolve(session))).code).toBe('RECOVERY_DEBTOR_SESSION_INVALID');
-      await expect(open(second.token)).resolves.toMatchObject({ creditorName: 'SARL Bénin Propre' });
+      await expect(open(second.token)).resolves.toMatchObject({ contactMasked: '+229 01 ** ** ** 99' });
       const active = [...deps.debtorAccess.store.rows.values()].filter((row) => !row.access.link.revokedAt);
       expect(active.map((row) => row.access.id)).toEqual([second.accessId]);
+    });
+
+    it('e-mail changé avant tout message : le lien présenté est révoqué dès son usage, sa session aussi', async () => {
+      const link = await issue();
+      const session = await sessionFor(link.token);
+      const debtor = deps.debtorAccess.reader.debtors.get(DEBTOR_ID)!;
+      debtor.contacts = [
+        ...debtor.contacts,
+        { channel: 'email', valueEnc: personal.encrypt('autre@example.com', DEBTOR_CONTACT_CONTEXT) },
+      ];
+      expect((await rejection(resolve(session))).code).toBe('RECOVERY_DEBTOR_SESSION_INVALID');
+      expect((await rejection(open(link.token))).code).toBe('RECOVERY_DEBTOR_LINK_INVALID');
+      expect(actions()).toContain('debtor_link_revoked');
+      const next = await issue();
+      expect(next.token).not.toBe(link.token);
+      await expect(open(next.token)).resolves.toBeDefined();
+    });
+
+    it('remplacé à la demande du chargé : nouveau jeton, l’ancien et ses sessions révoqués', async () => {
+      const first = await issue();
+      const session = await sessionFor(first.token);
+      const AGENT = '0192f1c4-0000-7000-8000-00000000a6e1';
+      const renewed = await links.renew(
+        { caseId: CASE_ID, debtorId: DEBTOR_ID },
+        { agentId: AGENT, reason: 'Lien transféré par erreur' },
+      );
+      expect(renewed).toMatchObject({ renewed: true, reused: false });
+      expect((await rejection(open(first.token))).code).toBe('RECOVERY_DEBTOR_LINK_INVALID');
+      expect((await rejection(resolve(session))).code).toBe('RECOVERY_DEBTOR_SESSION_INVALID');
+      expect(deps.debtorAccess.journal.events.at(-1)).toMatchObject({
+        actorType: 'agent',
+        actorId: AGENT,
+        action: 'debtor_link_issued',
+        summary:
+          'Lien personnel du débiteur remplacé à la demande du chargé : Lien transféré par erreur ; le ' +
+          'précédent est révoqué avec ses sessions.',
+      });
+      // Le message suivant porte le nouveau lien.
+      await expect(issue()).resolves.toMatchObject({ token: renewed.token, reused: true });
+    });
+
+    it('lien émis avant l’amendement (sans jeton chiffré) : remplacé au message suivant', async () => {
+      const legacy = await issue();
+      const row = deps.debtorAccess.store.rows.get(legacy.accessId)!;
+      row.access.tokenEnc = null;
+      row.access.link.expiresAt = after(30 * DAY);
+      const next = await issue();
+      expect(next).toMatchObject({ renewed: true, reused: false, expiresAt: null });
+      expect(deps.debtorAccess.journal.events.at(-1)?.summary).toContain(
+        'lien émis avant l’amendement d’ADR-061',
+      );
+      expect((await rejection(open(legacy.token))).code).toBe('RECOVERY_DEBTOR_LINK_INVALID');
     });
 
     it('un lien par débiteur et par dossier : le lien d’un autre débiteur n’est pas touché', async () => {
@@ -210,7 +299,7 @@ describe('accès du débiteur sans compte (ADR-061)', () => {
       await expect(open(link.token)).resolves.toEqual({
         creditorName: 'SARL Bénin Propre',
         contactMasked: '+229 01 ** ** ** 45',
-        linkExpiresAt: link.expiresAt,
+        linkExpiresAt: null,
       });
       expect(deps.debtorAccess.journal.events.at(-1)).toEqual({
         caseId: CASE_ID,
@@ -236,18 +325,21 @@ describe('accès du débiteur sans compte (ADR-061)', () => {
 
     it('jeton mal formé, inconnu, révoqué ou expiré, dossier clos : la même réponse 404, sans indice', async () => {
       const revoked = await issue();
-      await issue(); // renouvelle : le premier est révoqué
+      // Remplacé à la demande du chargé : le premier est révoqué.
+      await links.renew({ caseId: CASE_ID, debtorId: DEBTOR_ID }, { agentId: CREDITOR_ID, reason: null });
       // Même erreur que le refus de la règle du domaine (lien révoqué ou expiré).
-      const expected = shape(thrown(() => unwrap(checkLink({ ...issueLink(NOW, 30), revokedAt: NOW }, NOW))));
+      const expected = shape(thrown(() => unwrap(checkLink({ ...openCaseLink(NOW), revokedAt: NOW }, NOW))));
       const refusals = [
         await rejection(open('trop-court')),
         await rejection(open(UNKNOWN_TOKEN)),
         await rejection(open(revoked.token)),
       ];
       const current = (await issue()).token;
-      setNow(after(30 * DAY));
+      // Lien d'un dossier clos, en lecture seule jusqu'à une date passée.
+      const row = [...deps.debtorAccess.store.rows.values()].find((r) => r.access.link.revokedAt === null)!;
+      row.access.link.expiresAt = after(-1);
       refusals.push(await rejection(open(current)));
-      setNow(NOW);
+      row.access.link.expiresAt = null;
       setStatus('closed');
       refusals.push(await rejection(open(current)));
       for (const refusal of refusals) expect(shape(refusal)).toEqual(expected);
