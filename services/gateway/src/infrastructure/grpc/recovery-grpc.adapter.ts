@@ -67,7 +67,12 @@ function presentValue(kind: string, value: unknown): unknown {
 export function present(shape: RecoveryShapeName, value: unknown): Json {
   const source = (value ?? {}) as Record<string, unknown>;
   return Object.fromEntries(
-    Object.entries(RECOVERY_SHAPES[shape]).map(([field, kind]) => [field, presentValue(kind, source[field])]),
+    Object.entries(RECOVERY_SHAPES[shape]).flatMap(([field, kind]: [string, string]) => {
+      if (!kind.endsWith('~')) return [[field, presentValue(kind, source[field])]];
+      // Champ facultatif : omis plutôt que null.
+      const value = presentValue(`${kind.slice(0, -1)}?`, source[field]);
+      return value === null ? [] : [[field, value]];
+    }),
   );
 }
 

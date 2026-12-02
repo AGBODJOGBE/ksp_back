@@ -1,7 +1,8 @@
 /**
  * Forme des réponses du recouvrement, reprise des schémas du contrat OpenAPI (components/schemas) :
  * `str`, `int`, `bool`, `money`, `map` ; `?` = null permis (chaîne vide, absent ou négatif
- * de recovery → null) ; `#Nom` = objet de cette forme ; `[]` = liste. Seuls les champs du contrat
+ * de recovery → null) ; `~` = champ facultatif, omis dans les mêmes cas (le contrat ne le déclare
+ * pas nullable) ; `#Nom` = objet de cette forme ; `[]` = liste. Seuls les champs du contrat
  * sont rendus : un champ interne ajouté au message gRPC ne sort jamais par la gateway.
  */
 export const RECOVERY_SHAPES = {
@@ -615,7 +616,7 @@ export const RECOVERY_SHAPES = {
     publishedAt: 'str?',
     previousVersionId: 'str?',
   },
-  RecoveryPricingTier: { upTo: 'money?', rateBps: 'int', fixedAmount: 'money' },
+  RecoveryPricingTier: { upTo: 'money?', rateBps: 'int~', fixedAmount: 'money~' },
   RecoveryPricingTarget: { offer: 'str', communeKey: 'str?', creditor: '#RecoveryPricingTargetCreditor?' },
   RecoveryPricingTargetCreditor: { type: 'str', id: 'str' },
   RecoveryPricingSimulation: {
