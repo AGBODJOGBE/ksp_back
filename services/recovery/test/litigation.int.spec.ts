@@ -443,4 +443,128 @@ describeWithDatabase('contentieux (PostgreSQL)', () => {
     expect(closure.rows[0].closed_by_type).toBe('system');
     expect(closure.rows[0].closure_completed_at).not.toBeNull();
   });
+
+  it('pièce cachée au partenaire par le juriste, reste des provisions rendu par la finance', async () => {
+    const w = await world(200);
+    const caseId = await caseAtFormalNotice(w, '3');
+    const bailiffUserId = '0192f1c4-0000-7000-8000-0000000ba113';
+    const financeId = '0192f1c4-0000-7000-8000-00000000f0a1';
+    const created = await legal(w, () =>
+      w.useCases.createPartner.execute({
+        idempotencyKey: 'partner-int-3',
+        input: partnerInput({
+          userId: bailiffUserId,
+          verificationFileId: '0192f1c4-0000-7000-8000-0000000fe0c2',
+        }),
+      }),
+    );
+    const partnerId = created.partner.id;
+    await legal(w, () =>
+      w.useCases.updatePartner.execute({ partnerId, input: null, status: 'active', statusReason: '' }),
+    );
+    const notice = await legal(w, () =>
+      w.useCases.issueFormalNotice.execute({ caseId, idempotencyKey: 'notice-int-3', deadlineDays: 8 }),
+    );
+    await legal(w, () =>
+      w.useCases.recordNoticeDelivery.execute({
+        caseId,
+        noticeId: notice.notice.id,
+        deliveryMethod: 'email',
+        deliveredAt: '2026-11-20T09:00:00.000Z',
+        proofFileId: '0192f1c4-0000-7000-8000-0000000fe0c3',
+      }),
+    );
+    at(w, '2026-11-29T09:00:00.000Z');
+    const escalation = await legal(w, () =>
+      w.useCases.requestEscalation.execute({
+        caseId,
+        idempotencyKey: 'quote-int-3',
+        stage: 'bailiff',
+        partnerId,
+        lines: [{ label: 'Sommation de payer', amount: 40_000 }],
+        validUntil: '2026-12-31T00:00:00.000Z',
+        note: '',
+      }),
+    );
+    w.prepaid.balances.set(CREDITOR_ID, 100_000);
+    await asCreditor(() =>
+      w.useCases.answerDecision.execute({
+        decisionId: escalation.decision.decision.id,
+        idempotencyKey: 'answer-int-3',
+        answer: 'approve',
+        comment: '',
+        fileIds: [],
+      }),
+    );
+    const assignment = await legal(w, () =>
+      w.useCases.assignPartner.execute({ caseId, partnerId, note: '' }),
+    );
+
+    // Pièce cachée par le juriste : écrite en base, le partenaire ne la voit plus aussitôt.
+    const mandate = (await w.deps.cases.find(caseId))!.documents.find((d) => d.kind === 'mandate')!;
+    await legal(w, () =>
+      w.useCases.setDocumentPartnerVisibility.execute({ caseId, caseDocumentId: mandate.id, visible: false }),
+    );
+    const column = await pool.query('SELECT visible_to_partner FROM case_documents WHERE id = $1', [
+      mandate.id,
+    ]);
+    expect(column.rows[0].visible_to_partner).toBe(false);
+    const file = await asPartner(bailiffUserId, () =>
+      w.useCases.getMyAssignment.execute({ assignmentId: assignment.assignment.id }),
+    );
+    expect(file.documents.map((document) => document.id)).not.toContain(mandate.id);
+    // Écrite depuis un état qui n'est plus le bon (pièce déjà cachée) : rien n'est écrit.
+    const again = noLitigationWrites();
+    again.documentVisibility.push({ documentId: mandate.id, visible: false });
+    expect(
+      await w.litigation.commit({
+        touch: { caseId, at: w.deps.clock.current },
+        changes: noChanges(),
+        litigation: again,
+      }),
+    ).toBe('stale');
+
+    // Sommation de 15 000 FCFA, dossier arrêté : reste de 25 000 FCFA rendu par la finance.
+    await asPartner(bailiffUserId, () =>
+      w.useCases.recordLegalAct.execute({
+        assignmentId: assignment.assignment.id,
+        idempotencyKey: 'act-int-0003',
+        type: 'summons_to_pay',
+        actDate: '2026-11-29',
+        cost: 15_000,
+        fileId: ACT_FILE,
+        note: '',
+        nextStepDate: '',
+      }),
+    );
+    await asCreditor(() => w.useCases.stopCase.execute({ caseId, reason: 'Le créancier renonce' }));
+    const refund = (amount: number, key = 'provision-refund-int-1') =>
+      staffAt(w, financeId, 'finance_officer', () =>
+        w.useCases.recordProvisionRefund.execute({
+          caseId,
+          idempotencyKey: key,
+          amount,
+          reference: 'VIR-2026-0412',
+          refundedOn: '2026-11-29',
+          note: '',
+        }),
+      );
+    const done = await refund(25_000);
+    expect(done.remainder).toBe(0);
+    expect(await w.litigation.provisions(caseId)).toEqual([
+      expect.objectContaining({ amount: 40_000, consumed: 15_000, refunded: 25_000, status: 'refunded' }),
+    ]);
+    const rows = await pool.query(
+      'SELECT amount, reference, refunded_on::text AS day, note, recorded_by FROM provision_refunds WHERE case_id = $1',
+      [caseId],
+    );
+    expect(rows.rows).toEqual([
+      { amount: 25_000, reference: 'VIR-2026-0412', day: '2026-11-29', note: null, recorded_by: financeId },
+    ]);
+    expect((await refund(25_000)).refund.id).toBe(done.refund.id);
+    await expect(refund(1, 'provision-refund-int-2')).rejects.toMatchObject({
+      code: 'RECOVERY_PAYMENT_AMOUNT_INVALID',
+    });
+    expect(w.prepaid.balances.get(CREDITOR_ID)).toBe(60_000);
+  });
 });

@@ -1197,6 +1197,7 @@ describe('contrat OpenAPI : réponses réelles de la gateway', () => {
         .replace('{notice}', ID)
         .replace('{dispute}', ID)
         .replace('{assignment}', ID)
+        .replace('{document}', ID)
         .replace('{type}', 'organization');
       // Paramètres de requête obligatoires : la première valeur permise.
       const query = (op.parameters ?? [])

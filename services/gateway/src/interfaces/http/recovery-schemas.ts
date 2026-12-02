@@ -239,6 +239,7 @@ const escalationRequest = z.strictObject({
 });
 const assignPartnerRequest = z.strictObject({ partnerId: z.guid(), note: z.string().max(1000).optional() });
 const withdrawPartnerRequest = z.strictObject({ reason: z.string().min(3).max(1000) });
+const documentPartnerVisibilityRequest = z.strictObject({ visible: z.boolean() });
 const offlinePaymentRequest = z.strictObject({
   source: z.enum(['cash', 'transfer']),
   amount: money,
@@ -251,6 +252,12 @@ const overpaymentRefundRequest = z.strictObject({
   amount: money,
   reference: z.string().min(1).max(100),
   note: z.string().max(500).optional(),
+});
+const provisionRefundRequest = z.strictObject({
+  amount: money,
+  reference: z.string().min(1).max(100),
+  refundedOn: day,
+  note: z.string().max(1000).optional(),
 });
 const closeCaseRequest = z.strictObject({
   reason: z.enum([
@@ -406,9 +413,11 @@ export const recoveryBodies = {
   recoveryAdminRequestEscalation: escalationRequest,
   recoveryAdminAssignPartner: assignPartnerRequest,
   recoveryAdminWithdrawPartner: withdrawPartnerRequest,
+  recoveryAdminSetDocumentPartnerVisibility: documentPartnerVisibilityRequest,
   recoveryAdminRecordOfflinePayment: offlinePaymentRequest,
   recoveryAdminRejectOfflinePayment: rejectRequest,
   recoveryAdminRecordOverpaymentRefund: overpaymentRefundRequest,
+  recoveryAdminRecordProvisionRefund: provisionRefundRequest,
   recoveryAdminCloseCase: closeCaseRequest,
   recoveryAdminCreatePartner: partnerInput,
   recoveryAdminUpdatePartner: updatePartnerRequest,

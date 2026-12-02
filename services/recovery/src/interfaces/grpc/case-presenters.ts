@@ -135,6 +135,7 @@ export function presentDocument(
     addedAt: iso(document.addedAt),
     visibleToDebtor: document.visibleToDebtor,
     claimIds: [...claimIds],
+    visibleToPartner: document.visibleToPartner,
   };
 }
 

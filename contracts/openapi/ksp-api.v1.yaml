@@ -23622,6 +23622,64 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/recovery/cases/{id}/documents/{document}/partner-visibility:
+    post:
+      tags:
+        - Recouvrement (back-office)
+      operationId: recoveryAdminSetDocumentPartnerVisibility
+      summary: Montrer ou cacher une pièce au partenaire
+      description: 'R-AR-02, ADR-060 (décision 13). Le juriste rend une pièce du dossier visible du partenaire assigné, ou la lui cache, pièce par pièce ; le partenaire voit le changement aussitôt. Tracé au journal de preuve et à l’audit. Pièce inconnue : `RECOVERY_CASE_NOT_FOUND`.'
+      x-ksp-grpc: ksp.recovery.v1.RecoveryAdminService/SetDocumentPartnerVisibility
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-roles:
+        - legal_officer
+        - recovery_admin
+        - super_admin
+      x-ksp-mfa-max-age: 600
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RecoveryId'
+        - $ref: '#/components/parameters/RecoveryDocumentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryDocumentPartnerVisibilityRequest'
+            example:
+              visible: true
+      responses:
+        '200':
+          description: Succès (ou pièce déjà dans cet état)
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryCaseDocument'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
   /api/v1/admin/recovery/cases/{id}/offline-payments:
     post:
       tags:
@@ -23878,6 +23936,67 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryCase'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/recovery/cases/{id}/provision-refunds:
+    post:
+      tags:
+        - Recouvrement (back-office)
+      operationId: recoveryAdminRecordProvisionRefund
+      summary: Enregistrer le remboursement du reste des provisions
+      description: 'ADR-060 (décision 10). Le reste des provisions est rendu à la main au créancier par la finance, une fois le dossier clos ; cette route trace le remboursement (référence, date, note) et marque les provisions rendues. Jamais plus que le reste (provisions débitées moins les frais des actes, moins ce qui est déjà rendu) : `RECOVERY_PAYMENT_AMOUNT_INVALID`. Rien n’est écrit au portefeuille.'
+      x-ksp-grpc: ksp.recovery.v1.RecoveryAdminService/RecordProvisionRefund
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-roles:
+        - finance_officer
+        - super_admin
+      x-ksp-mfa-max-age: 600
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RecoveryId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryProvisionRefundRequest'
+            example:
+              amount:
+                amount: 25000
+                currency: XOF
+              reference: VIR-2026-0311
+              refundedOn: '2026-12-15'
+      responses:
+        '200':
+          description: Succès (ou opération déjà faite avec cette clé)
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryProvisionRefundRecorded'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -25275,6 +25394,14 @@ components:
       name: assignment
       in: path
       required: true
+      schema:
+        type: string
+        format: uuid
+    RecoveryDocumentId:
+      name: document
+      in: path
+      required: true
+      description: Identifiant (UUID) de la pièce du dossier.
       schema:
         type: string
         format: uuid
@@ -38719,6 +38846,7 @@ components:
         - addedBy
         - addedAt
         - visibleToDebtor
+        - visibleToPartner
       properties:
         id:
           type: string
@@ -38762,6 +38890,9 @@ components:
           format: date-time
         visibleToDebtor:
           type: boolean
+        visibleToPartner:
+          type: boolean
+          description: Montrée au partenaire assigné (R-AR-02), posé pièce par pièce par le juriste.
     RecoveryInstallment:
       type: object
       additionalProperties: false
@@ -39288,6 +39419,7 @@ components:
         - used
         - status
         - paidAt
+        - refunded
       properties:
         id:
           type: string
@@ -39307,6 +39439,9 @@ components:
         paidAt:
           type: string
           format: date-time
+        refunded:
+          $ref: '#/components/schemas/Money'
+          description: Part du reste rendue au créancier par la finance.
     RecoveryCaseFee:
       type: object
       additionalProperties: false
@@ -41828,6 +41963,15 @@ components:
           type: string
           minLength: 3
           maxLength: 1000
+    RecoveryDocumentPartnerVisibilityRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - visible
+      properties:
+        visible:
+          type: boolean
+          description: Pièce montrée au partenaire assigné (true) ou cachée (false).
     RecoveryOfflinePaymentRequest:
       type: object
       additionalProperties: false
@@ -41907,6 +42051,77 @@ components:
         note:
           type: string
           maxLength: 500
+    RecoveryProvisionRefundRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - amount
+        - reference
+        - refundedOn
+      properties:
+        amount:
+          $ref: '#/components/schemas/Money'
+        reference:
+          type: string
+          description: Référence du virement ou du transfert fait par la finance
+          minLength: 1
+          maxLength: 100
+        refundedOn:
+          type: string
+          format: date
+          description: Jour du remboursement (heure du Bénin), au plus aujourd’hui.
+        note:
+          type: string
+          maxLength: 1000
+    RecoveryProvisionRefund:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - amount
+        - reference
+        - refundedOn
+        - note
+        - recordedBy
+        - recordedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        amount:
+          $ref: '#/components/schemas/Money'
+        reference:
+          type: string
+        refundedOn:
+          type: string
+          format: date
+        note:
+          type:
+            - string
+            - 'null'
+        recordedBy:
+          $ref: '#/components/schemas/RecoveryActor'
+        recordedAt:
+          type: string
+          format: date-time
+    RecoveryProvisionRefundRecorded:
+      type: object
+      additionalProperties: false
+      required:
+        - refund
+        - provisions
+        - remainder
+      properties:
+        refund:
+          $ref: '#/components/schemas/RecoveryProvisionRefund'
+        provisions:
+          type: array
+          description: Provisions du dossier après le remboursement, de la plus ancienne à la plus récente.
+          items:
+            $ref: '#/components/schemas/RecoveryProvision'
+        remainder:
+          $ref: '#/components/schemas/Money'
+          description: Reste encore à rendre au créancier.
     RecoveryCloseCaseRequest:
       type: object
       additionalProperties: false

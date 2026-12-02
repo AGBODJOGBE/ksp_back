@@ -1,4 +1,5 @@
 import {
+  allocateRefund,
   consumeProvisions,
   escalationRequest,
   feeQuoteTotals,
@@ -6,6 +7,7 @@ import {
   noticeDeadline,
   partnerFitsStage,
   provisionRemainder,
+  provisionsLeft,
   splitJournal,
 } from './litigation';
 import { type PartnerProfile, rankPartners } from './partner';
@@ -74,6 +76,21 @@ describe('contentieux : règles pures (lot R5)', () => {
     });
     expect(consumeProvisions(provisions, 60_000).overrun).toBe(20_000);
     expect(provisionRemainder(provisions)).toBe(40_000);
+  });
+
+  it('calcule le reste à rendre : provisions débitées moins les frais des actes, moins le déjà rendu', () => {
+    const provisions = [
+      { id: 'p1', amount: 50_000, refunded: 0 },
+      { id: 'p2', amount: 30_000, refunded: 5_000 },
+    ];
+    // 70 000 FCFA de frais : la provision complémentaire couvre le dépassement de la première.
+    expect(provisionsLeft(provisions, 70_000)).toEqual([
+      { id: 'p1', used: 50_000, left: 0 },
+      { id: 'p2', used: 20_000, left: 5_000 },
+    ]);
+    expect(provisionsLeft(provisions, 0).map((p) => p.left)).toEqual([50_000, 25_000]);
+    expect(provisionsLeft(provisions, 90_000).map((p) => p.left)).toEqual([0, 0]);
+    expect(allocateRefund([10_000, 0, 30_000], 25_000)).toEqual([10_000, 0, 15_000]);
   });
 
   it('ne déclare « irrecouvrable » ou « prescrit » que sur ses conditions (R-PR-10)', () => {

@@ -222,6 +222,7 @@ export const RECOVERY_SHAPES = {
     addedBy: '#RecoveryActor',
     addedAt: 'str',
     visibleToDebtor: 'bool',
+    visibleToPartner: 'bool',
   },
   RecoveryDispute: {
     id: 'str',
@@ -265,6 +266,21 @@ export const RECOVERY_SHAPES = {
     used: 'money',
     status: 'str',
     paidAt: 'str',
+    refunded: 'money',
+  },
+  RecoveryProvisionRefund: {
+    id: 'str',
+    amount: 'money',
+    reference: 'str',
+    refundedOn: 'str',
+    note: 'str?',
+    recordedBy: '#RecoveryActor',
+    recordedAt: 'str',
+  },
+  RecoveryProvisionRefundRecorded: {
+    refund: '#RecoveryProvisionRefund',
+    provisions: '[]#RecoveryProvision',
+    remainder: 'money',
   },
   RecoveryStageTransition: {
     fromStage: 'str?',

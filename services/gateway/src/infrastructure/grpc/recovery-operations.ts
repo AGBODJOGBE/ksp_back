@@ -547,6 +547,14 @@ export const RECOVERY_OPERATIONS: Record<RecoveryOperationId, RecoveryOperation>
     unwrap: 'assignment',
     shape: 'RecoveryPartnerAssignment',
   },
+  recoveryAdminSetDocumentPartnerVisibility: {
+    client: 'admin',
+    method: 'setDocumentPartnerVisibility',
+    path: { id: 'caseId', document: 'caseDocumentId' },
+    body: 'spread',
+    unwrap: 'document',
+    shape: 'RecoveryCaseDocument',
+  },
   recoveryAdminRecordOfflinePayment: {
     client: 'admin',
     method: 'recordOfflinePayment',
@@ -585,6 +593,14 @@ export const RECOVERY_OPERATIONS: Record<RecoveryOperationId, RecoveryOperation>
     idempotencyKey: true,
     unwrap: 'case',
     shape: 'RecoveryCase',
+  },
+  recoveryAdminRecordProvisionRefund: {
+    client: 'admin',
+    method: 'recordProvisionRefund',
+    path: { id: 'caseId' },
+    body: 'spread',
+    idempotencyKey: true,
+    shape: 'RecoveryProvisionRefundRecorded',
   },
   recoveryAdminCloseCase: {
     client: 'admin',

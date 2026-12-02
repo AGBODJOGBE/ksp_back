@@ -48,6 +48,7 @@ import {
   presentAssignmentFile,
   presentNotice,
   presentPartner,
+  presentProvisionRefund,
 } from './litigation-presenters';
 import { presentProcedureCase } from './procedure-presenters';
 import { presentStatement } from './statement-presenters';
@@ -773,6 +774,13 @@ export class RecoveryAdminGrpcController implements recoveryV1.RecoveryAdminServ
     return { assignment: presentAssignment(await this.useCases.withdrawPartner.execute(request)) };
   }
 
+  async setDocumentPartnerVisibility(
+    request: recoveryV1.SetDocumentPartnerVisibilityRequest,
+  ): Promise<recoveryV1.SetDocumentPartnerVisibilityResponse> {
+    const document = await this.useCases.setDocumentPartnerVisibility.execute(request);
+    return { document: presentDocument(document) };
+  }
+
   // Argent (R3) : paiements hors ligne validés à deux, trop-perçus remboursés.
 
   async recordOfflinePayment(
@@ -834,6 +842,20 @@ export class RecoveryAdminGrpcController implements recoveryV1.RecoveryAdminServ
       note: request.note,
     });
     return { case: presentMoneyCase(view) };
+  }
+
+  async recordProvisionRefund(
+    request: recoveryV1.RecordProvisionRefundRequest,
+  ): Promise<recoveryV1.RecordProvisionRefundResponse> {
+    const view = await this.useCases.recordProvisionRefund.execute({
+      caseId: request.caseId,
+      idempotencyKey: request.idempotencyKey,
+      amount: amountOf('amount', request.amount),
+      reference: request.reference,
+      refundedOn: request.refundedOn,
+      note: request.note,
+    });
+    return presentProvisionRefund(view);
   }
 
   async closeCase(request: recoveryV1.CloseCaseRequest): Promise<recoveryV1.CloseCaseResponse> {
