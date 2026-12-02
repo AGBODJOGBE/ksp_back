@@ -64,8 +64,9 @@ export function commissionInvoiceIssuedEvent(invoice: CommissionInvoice): Outbox
 
 /**
  * Encaissement d'un dossier (`recovery.payment.collected`) : gardé comme ligne de la facture de
- * commission du mois de sa réception. Montants et mode de règlement viennent de l'événement :
- * billing ne recalcule pas la commission (règle figée dans le mandat, ADR-062).
+ * commission du mois de sa réception, pour sa part imputée sur la créance (brut moins trop-perçu).
+ * Montants et mode de règlement viennent de l'événement : billing ne recalcule pas la commission
+ * (règle figée dans le mandat, ADR-062).
  */
 export class RecordCommissionCollectionUseCase {
   constructor(private readonly deps: RecoveryBillingDeps) {}
@@ -82,7 +83,8 @@ export class RecordCommissionCollectionUseCase {
         caseId: payload.caseId.toLowerCase(),
         caseNumber: payload.caseNumber,
         source: payload.source,
-        gross: payload.gross.amount,
+        // Encaissé au titre de la créance : le trop-perçu, rendu au débiteur, n'en fait pas partie.
+        gross: payload.gross.amount - payload.overpaid.amount,
         commission: payload.commission.amount,
         settlement: payload.commissionSettlement,
         receivedAt: new Date(payload.receivedAt),

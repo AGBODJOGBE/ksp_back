@@ -1,3 +1,4 @@
+import { waiveRemainder } from '../../domain/amounts';
 import { type CollectionSource, computeCollection } from '../../domain/collection';
 import { BASIS_POINTS } from '../../domain/money';
 import { CaseErrors } from '../cases/case-errors';
@@ -20,6 +21,7 @@ import {
   creditedGross,
   type MoneyWrites,
   type ReceiptMethod,
+  type SettlementDue,
 } from './money.ports';
 import { caseAmounts, collectionStage, mainDebtor, type MoneyDeps } from './money-rules';
 
@@ -27,6 +29,8 @@ import { caseAmounts, collectionStage, mainDebtor, type MoneyDeps } from './mone
 const COLLECTING = new Set(['active', 'suspended', 'closed']);
 /** Nouvelles tentatives d'un encaissement devant une écriture concurrente sur le dossier. */
 const STALE_RETRIES = 3;
+/** Remises qu'un paiement de leur lien exécute (une remise en attente du créancier n'a pas de lien). */
+const EXECUTABLE_SETTLEMENTS = new Set(['proposed', 'accepted', 'expired']);
 
 /** Un encaissement à enregistrer, quelle que soit son origine. */
 export interface IncomingCollection {
@@ -48,6 +52,11 @@ export interface IncomingCollection {
   commissionDue?: boolean;
   /** Écritures de l'origine, enregistrées avec l'encaissement (lien payé, paiement validé…). */
   writes?: (collection: CollectionRecord) => Omit<MoneyWrites, 'collections' | 'totals' | 'closure'>;
+  /**
+   * Remise pour paiement immédiat payée par cet encaissement (lien d'une remise, R-PR-05) : exécutée
+   * avec lui, dans la même transaction, si l'accord tient encore (abandon convenu non dépassé).
+   */
+  settlementId?: string | null;
   /** Pièces ajoutées au dossier avec l'encaissement (preuve d'un paiement direct). */
   documents?: CaseDocumentData[];
   audit?: CaseAuditEntry[];
@@ -80,7 +89,9 @@ const SOURCE_LABELS: Record<CollectionSource, string> = {
  *    commission par la règle figée (paliers sur le cumul, minimum au cumul complété à l'encaissement
  *    qui solde, maximum par encaissement), montant dû mis à jour, trop-perçu noté, encaissement,
  *    journal, `recovery.payment.collected` (un seul message au créancier par encaissement) et, si le
- *    dû tombe à zéro, clôture « payé ».
+ *    dû tombe à zéro, clôture « payé » ; si l'encaissement paie une remise dont l'accord tient, remise
+ *    exécutée (reste abandonné, montant réel noté sur la remise) et clôture « accord transactionnel
+ *    exécuté », minimum de commission complété. Après cette clôture, tout encaissement est trop-perçu.
  * 2. Ensuite, idempotents et repris par la tâche s'ils échouent : net crédité au créancier par
  *    `wallet.RecordCollection` (brut et commission) puis `recovery.remittance.paid` ; reçu PDF au
  *    débiteur ; effets de la clôture (attestation de solde, liens révoqués, `recovery.case.closed`).
@@ -145,18 +156,28 @@ export class CollectionService {
     const stored = await this.deps.rules.find(record.pricing.commissionRuleId);
     if (!stored) throw new Error(`Règle de commission ${record.pricing.commissionRuleId} introuvable.`);
     const money = await this.deps.money.money(record.id);
+    const settlement = await this.settlementOf(record, input.settlementId ?? null);
+    // Accord transactionnel exécuté : le reste a été abandonné, tout encaissement après est trop-perçu.
+    const amounts =
+      record.closureReason === 'settlement_executed'
+        ? waiveRemainder(caseAmounts(record, money))
+        : caseAmounts(record, money);
     const computed = unwrap(
       computeCollection({
         gross: input.gross,
         source: input.source,
-        amounts: caseAmounts(record, money),
+        amounts,
         highestStage: record.highestStage,
         rule: stored.rule,
         totals: money.totals,
         commissionDue: input.commissionDue ?? true,
         open: record.status !== 'closed',
+        settlement: settlement ? { waived: settlement.waived } : null,
       }),
     );
+    const waived = settlement ? computed.settlementWaived : null;
+    // Remise exécutée : plus rien n'est dû, le reste est abandonné par le créancier.
+    const dueAfter = waived !== null ? 0 : computed.dueAfter;
     const now = this.deps.clock.now();
     const collection: CollectionRecord = {
       id: stableId('recovery-collection', input.reference),
@@ -200,7 +221,7 @@ export class CollectionService {
           : `commission de ${formatXof(computed.commission)}`,
       );
     }
-    parts.push(`reste dû ${formatXof(computed.dueAfter)}`);
+    parts.push(`reste dû ${formatXof(dueAfter)}`);
     changes.evidence.push(
       evidenceEntry(this.deps.ids, next, now, input.actor, {
         action: 'payment.collected',
@@ -210,6 +231,26 @@ export class CollectionService {
         ...(input.proofFileId ? { ref: { type: 'file' as const, id: input.proofFileId } } : {}),
       }),
     );
+    if (waived !== null && waived > 0) {
+      changes.evidence.push(
+        evidenceEntry(this.deps.ids, next, now, SYSTEM, {
+          action: 'settlement.executed',
+          kind: 'decision',
+          summary: `Remise payée : accord transactionnel exécuté, ${formatXof(waived)} abandonnés par le créancier`,
+          amount: waived,
+        }),
+      );
+    } else if (settlement && waived === null && record.status !== 'closed') {
+      changes.evidence.push(
+        evidenceEntry(this.deps.ids, next, now, SYSTEM, {
+          action: 'settlement.not_executed',
+          kind: 'decision',
+          summary:
+            'Remise payée mais non exécutée : le montant dû a augmenté depuis sa proposition, l’encaissement ' +
+            'est imputé comme un paiement ordinaire',
+        }),
+      );
+    }
     if (computed.allocation.overpayment > 0) {
       changes.evidence.push(
         evidenceEntry(this.deps.ids, next, now, SYSTEM, {
@@ -237,17 +278,17 @@ export class CollectionService {
         commission: { amount: collection.commission, currency: 'XOF' },
         commissionSettlement: collection.settlement,
         stage: collectionStage(record),
-        amountDueAfter: { amount: computed.dueAfter, currency: 'XOF' },
+        amountDueAfter: { amount: dueAfter, currency: 'XOF' },
         receivedAt: input.receivedAt.toISOString(),
       },
     });
     changes.audit.push(...(input.audit ?? []));
     let closure: ClosureRecord | undefined;
-    if (computed.closesCase) {
+    if (computed.closureReason) {
       const closed = closeRecord(
         this.deps.ids,
         next,
-        { reason: 'paid', actor: SYSTEM, note: null, staff: null },
+        { reason: computed.closureReason, actor: SYSTEM, note: null, staff: null },
         now,
         changes,
       );
@@ -259,8 +300,25 @@ export class CollectionService {
       collections: [collection],
       totals: computed.totalsAfter,
       ...(closure ? { closure } : {}),
+      ...(settlement && waived !== null
+        ? { settlements: [{ id: settlement.id, expected: settlement.status, waived, executedAt: now }] }
+        : {}),
     };
     return { record: next, collection, writes, changes };
+  }
+
+  /**
+   * Remise du dossier encore exécutable par ce paiement : proposée, acceptée par le créancier, ou
+   * expirée pendant que son lien restait payable ; null sinon (exécutée, refusée, inconnue).
+   */
+  private async settlementOf(
+    record: RecoveryCaseRecord,
+    settlementId: string | null,
+  ): Promise<SettlementDue | null> {
+    if (!settlementId) return null;
+    const settlement = await this.deps.money.settlement(settlementId);
+    if (!settlement || settlement.caseId !== record.id) return null;
+    return EXECUTABLE_SETTLEMENTS.has(settlement.status) ? settlement : null;
   }
 
   /** Crédit et reçu d'un encaissement, sans lever : la tâche reprend un échec. */

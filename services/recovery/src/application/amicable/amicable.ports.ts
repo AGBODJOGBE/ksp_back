@@ -350,7 +350,10 @@ export interface AmicableStore {
   /** Dernier passage d'étape du dossier. */
   stageStart(caseId: string): Promise<{ transitionId: string; stage: CaseStage; at: Date } | null>;
   hasEvidence(caseId: string, action: string, since: Date): Promise<boolean>;
-  /** Encaissé (brut moins trop-perçu) depuis un instant : lecture seule des encaissements (lot R3). */
+  /**
+   * Encaissé (brut moins trop-perçu) enregistré depuis un instant, quelle que soit sa date de réception
+   * déclarée : lecture seule des encaissements (lot R3).
+   */
   collectedSince(caseId: string, since: Date): Promise<number>;
 
   // Tâche de la procédure amiable : lots triés par identifiant, repris après `afterId`.

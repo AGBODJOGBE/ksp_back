@@ -669,6 +669,8 @@ model FeeQuote {
   createdBy      String    @map("created_by") @db.Uuid
   createdAt      DateTime  @map("created_at") @db.Timestamptz(3)
   answeredAt     DateTime? @map("answered_at") @db.Timestamptz(3)
+  /// Débit de la provision demandé à wallet, pas encore rapproché (provision enregistrée ou débit rendu).
+  debitRequestedAt DateTime? @map("debit_requested_at") @db.Timestamptz(3)
 
   case    RecoveryCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
   partner Partner      @relation(fields: [partnerId], references: [id])

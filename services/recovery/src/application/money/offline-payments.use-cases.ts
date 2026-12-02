@@ -205,21 +205,23 @@ export class OfflinePayments {
       reviewedAt: now,
       collectionId: collection.id,
     });
-    const outcome = await this.collections.collect({
-      caseId: payment.caseId,
-      source: COLLECTION_SOURCE[payment.source],
-      reference: `offline:${payment.id}`,
-      gross: payment.amount,
-      receivedAt: payment.receivedAt,
-      actor: agentActor(reviewer.userId),
-      recordedBy: reviewer.userId,
-      receipt: { method: RECEIPT_METHODS[payment.source], reference: payment.reference ?? '' },
-      proofFileId: payment.proofFileId,
-      note: payment.note,
-      writes: (collection) => ({ offlinePayments: [approved(collection)] }),
-      audit: [this.audit(reviewer, 'offline_payment.approved', payment, now)],
-      summary: 'Paiement hors ligne validé par une deuxième personne',
-    });
+    const outcome = await this.collections
+      .collect({
+        caseId: payment.caseId,
+        source: COLLECTION_SOURCE[payment.source],
+        reference: `offline:${payment.id}`,
+        gross: payment.amount,
+        receivedAt: payment.receivedAt,
+        actor: agentActor(reviewer.userId),
+        recordedBy: reviewer.userId,
+        receipt: { method: RECEIPT_METHODS[payment.source], reference: payment.reference ?? '' },
+        proofFileId: payment.proofFileId,
+        note: payment.note,
+        writes: (collection) => ({ offlinePayments: [approved(collection)] }),
+        audit: [this.audit(reviewer, 'offline_payment.approved', payment, now)],
+        summary: 'Paiement hors ligne validé par une deuxième personne',
+      })
+      .catch((error: unknown) => this.decidedMeanwhile(payment.id, reviewer, 'approved', error));
     return { payment: approved(outcome.collection), collection: outcome.collection };
   }
 
@@ -250,8 +252,31 @@ export class OfflinePayments {
     );
     changes.audit.push(this.audit(reviewer, 'offline_payment.rejected', payment, now));
     const outcome = await this.deps.money.commit(record, { offlinePayments: [rejected] }, changes);
-    if (outcome !== 'saved') throw CaseErrors.concurrentUpdate(record.status);
+    if (outcome !== 'saved') {
+      return this.decidedMeanwhile(
+        payment.id,
+        reviewer,
+        'rejected',
+        CaseErrors.concurrentUpdate(record.status),
+      );
+    }
     return rejected;
+  }
+
+  /**
+   * Écriture refusée : la saisie n'est écrite que si elle attend encore sa validation. Tranchée
+   * entre-temps par une autre personne (validation et refus simultanés), le second avis est refusé ;
+   * sinon l'erreur d'origine est rendue.
+   */
+  private async decidedMeanwhile(
+    paymentId: string,
+    reviewer: Staff,
+    decision: 'approved' | 'rejected',
+    error: unknown,
+  ): Promise<never> {
+    const latest = await this.deps.money.offlinePayment(paymentId);
+    if (latest && latest.status !== 'pending_approval') unwrap(review(latest, reviewer.userId, decision));
+    throw error;
   }
 
   private async requirePayment(paymentId: string): Promise<OfflinePaymentRecord> {

@@ -132,7 +132,7 @@ describe('dossier : saut d’étape tracé (R-PR-03)', () => {
     });
   });
 
-  it('saute à l’huissier en cas de risque de disparition des biens', () => {
+  it('saut vers l’huissier (biens qui risquent de disparaître) : mise en demeure, jamais l’étape payante sans devis (R-PR-04)', () => {
     const move = value(
       skipStage(
         activeCase(),
@@ -141,7 +141,14 @@ describe('dossier : saut d’étape tracé (R-PR-03)', () => {
         true,
       ),
     );
-    expect(move.state.highestStage).toBe('bailiff');
+    // Avant la revue : étape huissier ouverte sans devis ni provision, commission du contentieux.
+    expect(move.change).toEqual({
+      from: 'notice',
+      to: 'formal_notice',
+      skipped: true,
+      skipReason: 'asset_flight_risk',
+    });
+    expect(move.state).toMatchObject({ stage: 'formal_notice', highestStage: 'formal_notice' });
   });
 
   it('refuse un saut sans accord, sans prescription proche, ou vers une étape non permise', () => {

@@ -41,6 +41,8 @@ export interface FilingFeeDeps extends FeeDeps {
 }
 
 export const caseFeeKey = (caseId: string) => `recovery:case-fee:${caseId}`;
+/** Nouvelles écritures d'un paiement de frais devant une écriture concurrente, avec le même débit. */
+const FEE_WRITE_RETRIES = 3;
 export const filingFeeKey = (filingId: string) => `recovery:filing-fee:${filingId}`;
 
 /** Refus métier de wallet (solde, clé…), par opposition à une panne : la demande n'a rien débité. */
@@ -116,7 +118,8 @@ function submitted(
  * Paiement des frais d'un dossier « frais à payer » : débit unique, puis envoi en examen
  * (`recovery.case.submitted`), score calculé (R-SD-07). La demande de débit est marquée avant
  * l'appel : sans réponse de wallet, la tâche des échéances la rapproche avant de supprimer le
- * dossier. Solde insuffisant : RECOVERY_INSUFFICIENT_FUNDS, rien n'est débité, marque levée.
+ * dossier. Solde insuffisant : RECOVERY_INSUFFICIENT_FUNDS, rien n'est débité, marque levée. Écriture
+ * concurrente (pièce ajoutée) : le dossier relu est réécrit avec le débit obtenu.
  */
 export async function payCaseFee(
   deps: FeeDeps,
@@ -159,22 +162,33 @@ export async function payCaseFee(
       throw translateRefusal(error);
     }
   }
-  const { record: next, changes } = submitted(deps, current, settings, actor, now, {
-    transactionId,
-    paidBy: 'par le portefeuille',
-  });
-  const outcome = await deps.cases.save(next, changes);
-  if (outcome === 'saved') return { ...next, version: current.version + 1 };
-  // Écriture concurrente : un rejeu a déjà enregistré le paiement, sinon le débit est rendu aussitôt.
-  const latest = await deps.cases.find(current.id);
-  if (latest?.fee.paidAt) return latest;
-  if (transactionId) {
-    await deps.wallet.refund({
-      debitTransactionId: transactionId,
-      reason: `Dossier ${current.number} modifié`,
+  for (let attempt = 1; ; attempt += 1) {
+    const { record: next, changes } = submitted(deps, current, settings, actor, now, {
+      transactionId,
+      paidBy: 'par le portefeuille',
     });
+    const outcome = await deps.cases.save(next, changes);
+    if (outcome === 'saved') return { ...next, version: current.version + 1 };
+    // Écriture concurrente (pièce ajoutée…) : un rejeu a déjà enregistré le paiement, sinon le dossier
+    // relu est réécrit avec le débit obtenu. Jamais de remboursement tant qu'il attend ses frais : la
+    // clé du débit est stable, un débit rendu bloquerait tout nouveau paiement.
+    const latest = await deps.cases.find(current.id);
+    if (latest?.fee.paidAt) return latest;
+    if (latest?.status === 'awaiting_fee') {
+      // Après trop d'essais, la marque reste : un nouveau paiement ou la tâche retrouvent ce débit.
+      if (attempt >= FEE_WRITE_RETRIES) throw CaseErrors.concurrentUpdate(latest.status);
+      current = latest;
+      continue;
+    }
+    // Dossier qui n'attend plus ses frais (supprimé entre-temps) : rien ne sera plus payé, débit rendu.
+    if (transactionId) {
+      await deps.wallet.refund({
+        debitTransactionId: transactionId,
+        reason: `Dossier ${current.number} modifié`,
+      });
+    }
+    throw CaseErrors.concurrentUpdate(current.status);
   }
-  throw CaseErrors.concurrentUpdate(current.status);
 }
 
 /** Libellé du débit unique d'un dépôt : numéro du dépôt et nombre de dossiers, rien d'autre. */
@@ -187,8 +201,8 @@ export function filingFeeLabel(number: string, cases: number): string {
  * prépayé pour la somme des frais figés de ses dossiers, puis chaque dossier part en examen, dans une
  * seule écriture (dépôt et dossiers). Comme pour un dossier seul, la demande de débit est marquée sur
  * le dépôt avant l'appel (rapprochée par la tâche des échéances), un refus de wallet lève la marque
- * (solde insuffisant : RECOVERY_INSUFFICIENT_FUNDS avec le montant manquant), et un débit dont
- * l'écriture échoue est rendu aussitôt.
+ * (solde insuffisant : RECOVERY_INSUFFICIENT_FUNDS avec le montant manquant), et une écriture
+ * concurrente fait relire et réécrire le dépôt avec le débit obtenu.
  */
 export async function payFilingFee(
   deps: FilingFeeDeps,
@@ -225,29 +239,44 @@ export async function payFilingFee(
       throw translateRefusal(error);
     }
   }
-  const paidBy = `par le débit unique du dépôt ${filing.number} (${formatXof(total)} pour ${cases.length} dossier(s))`;
-  const writes = cases.map((record) =>
-    submitted(deps, record, settings, actor, now, { transactionId, paidBy }),
-  );
-  const paidFiling = {
-    ...filing,
-    fee: { debitAttemptedAt: null, paidAt: now, debitTransactionId: transactionId, total },
-    updatedAt: now,
-  };
-  const outcome = await deps.filings.save(paidFiling, writes);
-  if (outcome === 'saved') {
-    return {
-      filing: { ...paidFiling, version: filing.version + 1 },
-      cases: writes.map((write) => ({ ...write.record, version: write.record.version + 1 })),
+  let current: CaseFilingAggregate = { filing, cases };
+  for (let attempt = 1; ; attempt += 1) {
+    const paidBy = `par le débit unique du dépôt ${current.filing.number} (${formatXof(total)} pour ${current.cases.length} dossier(s))`;
+    const writes = current.cases.map((record) =>
+      submitted(deps, record, settings, actor, now, { transactionId, paidBy }),
+    );
+    const paidFiling = {
+      ...current.filing,
+      fee: { debitAttemptedAt: null, paidAt: now, debitTransactionId: transactionId, total },
+      updatedAt: now,
     };
+    const outcome = await deps.filings.save(paidFiling, writes);
+    if (outcome === 'saved') {
+      return {
+        filing: { ...paidFiling, version: current.filing.version + 1 },
+        cases: writes.map((write) => ({ ...write.record, version: write.record.version + 1 })),
+      };
+    }
+    // Écriture concurrente (pièce ajoutée à un dossier…) : relu et réécrit avec le débit obtenu, comme
+    // pour un dossier seul ; jamais de remboursement tant que le dépôt attend ses frais.
+    const latest = await deps.filings.find(filing.id);
+    if (latest?.filing.fee.paidAt) return latest;
+    const payable =
+      latest !== null &&
+      latest.cases.length === cases.length &&
+      latest.cases.every((record) => record.status === 'awaiting_fee');
+    if (payable) {
+      if (attempt >= FEE_WRITE_RETRIES) throw CaseErrors.concurrentUpdate('awaiting_fee');
+      current = latest;
+      continue;
+    }
+    // Dépôt qui n'attend plus ses frais (dossiers supprimés entre-temps) : débit rendu.
+    if (transactionId) {
+      await deps.wallet.refund({
+        debitTransactionId: transactionId,
+        reason: `Dépôt ${filing.number} modifié`,
+      });
+    }
+    throw CaseErrors.concurrentUpdate('awaiting_fee');
   }
-  const latest = await deps.filings.find(filing.id);
-  if (latest?.filing.fee.paidAt) return latest;
-  if (transactionId) {
-    await deps.wallet.refund({
-      debitTransactionId: transactionId,
-      reason: `Dépôt ${filing.number} modifié`,
-    });
-  }
-  throw CaseErrors.concurrentUpdate('awaiting_fee');
 }

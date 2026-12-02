@@ -25,7 +25,12 @@ Règle d'or n° 2 : un service = un domaine métier ; `@ksp/platform` ne contien
    taux par tranche du cumul encaissé, par exemple 15 % jusqu'à 1 000 000 FCFA puis 10 % au-delà ;
    pour les frais de dossier, montant fixe par tranche du montant dû), `by_stage` (taux par étape
    atteinte : `amicable` — notification, échéancier, relance —, `formal_notice`, `litigation` —
-   huissier et judiciaire). **Bornes** facultatives : voir la décision 3.
+   huissier et judiciaire). **Bornes** facultatives : voir la décision 3. **La commission est
+   toujours un pourcentage** (décision du responsable du 2026-12-02) : taux simple (`percentage`),
+   tranches de taux (`tiered`) ou taux par étape (`by_stage`) ; le mode `fixed` d'une
+   `recovery_commission` est refusé à la création, à la modification, à la publication et à la
+   simulation (`RECOVERY_VALIDATION_FAILED` sur `mode`, ou `RECOVERY_PRICING_RULE_INVALID` à la
+   publication). Le contrat ne change pas : `fixed` reste le mode des frais de dossier.
 3. **Calcul en entiers** : montants en francs, taux en points de base (1 000 = 10 %) ; calcul exact
    et **un seul arrondi, à l'entier inférieur**, à la fin (KSP ne prélève jamais plus que la règle,
    comme ADR-042), puis bornes.
@@ -38,8 +43,8 @@ Règle d'or n° 2 : un service = un domaine métier ; `@ksp/platform` ne contien
    - **Par étape** : la commission de chaque encaissement prend le taux de l'étape atteinte à cet
      instant.
    - **Bornes** : le **maximum** s'applique à chaque encaissement ; le **minimum** s'applique **au
-     cumul du dossier** (commission minimale par dossier, complétée sur les encaissements suivants,
-     jamais exigée de chaque versement d'un échéancier). Pour les frais de dossier, montant unique, les
+     cumul du dossier** (commission minimale par dossier, complétée par l'encaissement qui clôt le
+     dossier — dû soldé, ou remise exécutée —, jamais exigée de chaque versement d'un échéancier). Pour les frais de dossier, montant unique, les
      bornes s'appliquent au montant calculé.
 4. **Cible** : offre (`b2b`, `b2c`, `rent` ou `any`), commune (clé de `geo`, facultative), créancier
    précis (tarif négocié, facultatif). **Une seule règle publiée par objet et par cible sur une même

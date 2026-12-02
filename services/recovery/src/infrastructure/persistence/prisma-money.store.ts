@@ -22,6 +22,7 @@ import {
   type ReceiptMethod,
   type RemittanceFilter,
   type RemittanceRecord,
+  type SettlementDue,
 } from '../../application/money/money.ports';
 import { type Holder, type PersonalData } from '../../application/ports';
 import { type CaseStage, type StageGroup } from '../../domain/case';
@@ -31,7 +32,14 @@ import { type OfflinePaymentSource, type OfflinePaymentStatus } from '../../doma
 import { PrismaService } from '../prisma/prisma.service';
 import { UuidV7Generator } from '../system/system';
 import { CASE_PERSONAL_DATA } from './prisma-cases.repository';
-import { caseColumns, insertDocuments, isUniqueViolation, type Tx, writeChanges } from './prisma-case-rows';
+import {
+  caseColumns,
+  closureColumns,
+  insertDocuments,
+  isUniqueViolation,
+  type Tx,
+  writeChanges,
+} from './prisma-case-rows';
 
 /** Contextes de chiffrement (ADR-063) : texte d'une contestation, message d'une demande de rappel. */
 export const disputeTextContext = (id: string) => `disputes.text:${id}`;
@@ -308,16 +316,7 @@ export class PrismaMoneyStore implements MoneyStore {
             ...(writes.totals
               ? { commissionedBase: writes.totals.base, commissionTotal: writes.totals.commission }
               : {}),
-            ...(writes.closure
-              ? {
-                  closedAt: writes.closure.closedAt,
-                  closureNote: writes.closure.note,
-                  closedByType: writes.closure.closedBy.type,
-                  closedById: writes.closure.closedBy.id,
-                  certificateDocumentId: writes.closure.certificateDocumentId,
-                  closureCompletedAt: writes.closure.completedAt,
-                }
-              : {}),
+            ...(writes.closure ? closureColumns(writes.closure) : {}),
           },
         });
         if (updated.count === 0) throw new StaleWrite();
@@ -357,11 +356,27 @@ export class PrismaMoneyStore implements MoneyStore {
     }
     for (const payment of writes.offlinePayments ?? []) {
       const data = offlinePaymentData(payment);
-      await tx.offlinePayment.upsert({
-        where: { id: payment.id },
-        create: { id: payment.id, ...data },
-        update: data,
+      if (payment.status === 'pending_approval') {
+        await tx.offlinePayment.upsert({
+          where: { id: payment.id },
+          create: { id: payment.id, ...data },
+          update: data,
+        });
+        continue;
+      }
+      // Validation ou refus : seulement si la saisie attend encore (validation et refus simultanés).
+      const reviewed = await tx.offlinePayment.updateMany({
+        where: { id: payment.id, status: 'pending_approval' },
+        data,
       });
+      if (reviewed.count === 0) throw new StaleWrite();
+    }
+    for (const settlement of writes.settlements ?? []) {
+      const executed = await tx.settlement.updateMany({
+        where: { id: settlement.id, status: settlement.expected },
+        data: { status: 'executed', waived: settlement.waived, answeredAt: settlement.executedAt },
+      });
+      if (executed.count === 0) throw new StaleWrite();
     }
     if (writes.refunds?.length) {
       await tx.overpaymentRefund.createMany({
@@ -552,6 +567,13 @@ export class PrismaMoneyStore implements MoneyStore {
       orderBy: { createdAt: 'asc' },
     });
     return rows.map(paymentRequestOf);
+  }
+
+  async settlement(id: string): Promise<SettlementDue | null> {
+    const row = await this.prisma.settlement.findUnique({ where: { id } });
+    return row
+      ? { id: row.id, caseId: row.caseId, status: row.status, payNow: row.payNow, waived: row.waived }
+      : null;
   }
 
   async offlinePayment(id: string): Promise<OfflinePaymentRecord | null> {

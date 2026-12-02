@@ -1,5 +1,5 @@
 import { type Allocation, allocate, type CaseAmounts, commissionBase, totalDue } from './amounts';
-import { type CaseStage, stageGroup, type StageGroup } from './case';
+import { type CaseStage, type ClosureReason, stageGroup, type StageGroup } from './case';
 import { BASIS_POINTS, isWholeAmount } from './money';
 import { type Outcome, refusal, success } from './outcome';
 import { type BoundApplied, commission, type PricingRule } from './pricing';
@@ -39,6 +39,13 @@ export interface CollectionInput {
   commissionDue: boolean;
   /** Dossier encore ouvert : l'encaissement qui solde le dû le clôt (motif « payé »). */
   open: boolean;
+  /**
+   * Remise pour paiement immédiat payée par cet encaissement (R-PR-05) : montant abandonné convenu à
+   * la proposition. Elle s'exécute si le reste dû après l'encaissement ne le dépasse pas (dû inchangé
+   * ou en baisse depuis) : le reste est abandonné et le dossier clos « accord transactionnel exécuté ».
+   * Si le dû a augmenté, le créancier n'abandonne jamais plus que convenu : encaissement ordinaire.
+   */
+  settlement?: { waived: number } | null;
 }
 
 export interface CollectionComputation {
@@ -56,8 +63,15 @@ export interface CollectionComputation {
   effectiveRateBps: number;
   dueBefore: number;
   dueAfter: number;
-  /** Cet encaissement solde le dossier : clôture « payé » et attestation de solde. */
+  /**
+   * Cet encaissement clôt le dossier, avec attestation de solde : il solde le dû (« payé ») ou paie une
+   * remise exécutée (« accord transactionnel exécuté ») ; le complément jusqu'au minimum de commission
+   * s'y prélève.
+   */
   closesCase: boolean;
+  closureReason: Extract<ClosureReason, 'paid' | 'settlement_executed'> | null;
+  /** Remise exécutée : montant réellement abandonné (reste dû après l'encaissement) ; null sinon. */
+  settlementWaived: number | null;
   totalsAfter: CommissionTotals;
   amountsAfter: CaseAmounts;
 }
@@ -75,7 +89,10 @@ export function computeCollection(input: CollectionInput): Outcome<CollectionCom
   const allocation = allocate(input.amounts, input.gross);
   const base = commissionBase(allocation);
   const dueAfter = dueBefore - (input.gross - allocation.overpayment);
-  const closesCase = input.open && dueBefore > 0 && dueAfter === 0;
+  const closable = input.open && dueBefore > 0;
+  const settles = closable && input.settlement != null && dueAfter > 0 && dueAfter <= input.settlement.waived;
+  const closureReason = !closable ? null : dueAfter === 0 ? 'paid' : settles ? 'settlement_executed' : null;
+  const closesCase = closureReason !== null;
   const group = stageGroup(input.highestStage);
   const priced = input.commissionDue
     ? commission(input.rule, {
@@ -101,6 +118,8 @@ export function computeCollection(input: CollectionInput): Outcome<CollectionCom
     dueBefore,
     dueAfter,
     closesCase,
+    closureReason,
+    settlementWaived: input.settlement != null && closesCase ? dueAfter : null,
     totalsAfter: {
       base: input.totals.base + (input.commissionDue ? base : 0),
       commission: input.totals.commission + priced.commission,

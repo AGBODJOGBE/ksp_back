@@ -107,6 +107,25 @@ describe('Facturation du recouvrement (ADR-064)', () => {
     });
   });
 
+  describe('trop-perçu (défaut 9 de la revue du recouvrement)', () => {
+    it('« encaissé » de la facture sans le trop-perçu, rendu au débiteur', async () => {
+      // 120 000 reçus pour 100 000 dus : 20 000 de trop-perçu, commission sur 100 000.
+      await record(
+        collected({
+          receivedAt: '2026-11-20T10:00:00Z',
+          gross: xof(120_000),
+          overpaid: xof(20_000),
+          amountDueAfter: xof(0),
+        }),
+      );
+      await useCases.issueCommissionInvoices.execute();
+      const [invoice] = invoices();
+      // Avant la revue : 120 000 « encaissés » sur la facture.
+      expect(invoice!.totals).toMatchObject({ collected: 100_000, total: 10_000 });
+      expect(invoice!.lines[0]).toMatchObject({ gross: 100_000, commission: 10_000 });
+    });
+  });
+
   describe('émission mensuelle (le 1er, heure du Bénin, pour le mois écoulé)', () => {
     it('une facture par créancier, une ligne par encaissement, totaux hors taxe, série FCR', async () => {
       await record(collected({ receivedAt: '2026-11-20T10:00:00Z', caseNumber: 'RC-000124' }));

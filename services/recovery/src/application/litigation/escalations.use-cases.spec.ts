@@ -1,3 +1,4 @@
+import { type WalletGateway } from '../ports';
 import { activeCase, asAgent, eventsOf } from '../testing/amicable-scenarios';
 import { asCreditor, CREDITOR_ID, rejection } from '../testing/fakes';
 import {
@@ -386,5 +387,201 @@ describe('étapes payantes : devis et provision du créancier (R-PR-04)', () => 
       (event) => (event.payload as { toStage?: string }).toStage === 'bailiff',
     );
     expect(toBailiff).toHaveLength(1);
+  });
+  it('double accord concurrent (autre clé) : le débit de la provision enregistrée n’est jamais rendu (défaut 1)', async () => {
+    const world = litigationWorld();
+    const record = await caseAtFormalNotice(world);
+    const partner = await activePartner(world);
+    await expiredNotice(world, record.id);
+    const escalation = await requestBailiff(world, record.id, partner.partner.id);
+    const before = world.wallet.balances.get(CREDITOR_ID)!;
+    // B a passé la décision en attente et obtenu le débit ; A accepte et écrit avant lui.
+    const debit = world.moneyWallet.debit.bind(world.moneyWallet);
+    let raced = false;
+    world.moneyWallet.debit = async (input: Parameters<WalletGateway['debit']>[0]) => {
+      const result = await debit(input);
+      if (!raced) {
+        raced = true;
+        await answer(world, escalation.decision.decision.id, 'approve', 'answer-000A');
+      }
+      return result;
+    };
+    const second = await answer(world, escalation.decision.decision.id, 'approve', 'answer-000B');
+    // Le rejeu concurrent rend le résultat du premier ; 60 000 FCFA débités une fois, rien rendu.
+    expect(second.decision.decision).toMatchObject({
+      status: 'approved',
+      answer: { idempotencyKey: 'answer-000A' },
+    });
+    expect(world.wallet.balances.get(CREDITOR_ID)).toBe(before - 60_000);
+    expect(world.wallet.refunds.size).toBe(0);
+    const [provision] = [...world.litigation.provisionRows.values()];
+    expect(provision).toMatchObject({ amount: 60_000, status: 'paid' });
+    expect(world.wallet.debits.get(`recovery:provision:${escalation.quote.quote.id}`)?.transactionId).toBe(
+      provision!.debitTransactionId,
+    );
+    expect(world.litigation.quoteRows.get(escalation.quote.quote.id)).toMatchObject({
+      status: 'accepted',
+      debitRequestedAt: null,
+    });
+  });
+
+  it('réponse de wallet perdue puis refus : le débit marqué est rendu, rien ne reste sur les provisions (défaut 2)', async () => {
+    const world = litigationWorld();
+    const record = await caseAtFormalNotice(world);
+    const partner = await activePartner(world);
+    await expiredNotice(world, record.id);
+    const escalation = await requestBailiff(world, record.id, partner.partner.id);
+    const quoteId = escalation.quote.quote.id;
+    const before = world.wallet.balances.get(CREDITOR_ID)!;
+    world.wallet.lostDebitResponses = 1;
+    expect(await rejection(answer(world, escalation.decision.decision.id, 'approve'))).toMatchObject({
+      code: 'RECOVERY_DEPENDENCY_UNAVAILABLE',
+    });
+    // 60 000 FCFA partis sans provision : la demande de débit est marquée sur le devis.
+    expect(world.wallet.balances.get(CREDITOR_ID)).toBe(before - 60_000);
+    expect(world.litigation.quoteRows.get(quoteId)?.debitRequestedAt).toEqual(world.deps.clock.current);
+    await answer(world, escalation.decision.decision.id, 'reject', 'answer-0002');
+    expect(world.wallet.balances.get(CREDITOR_ID)).toBe(before);
+    expect(world.litigation.quoteRows.get(quoteId)).toMatchObject({
+      status: 'rejected',
+      debitRequestedAt: null,
+    });
+    expect(world.litigation.provisionRows.size).toBe(0);
+    expect(world.deps.cases.evidence.filter((e) => e.action === 'provision.debit_refunded')).toEqual([
+      expect.objectContaining({ amount: 60_000 }),
+    ]);
+  });
+
+  it('réponse perdue puis nouvel accord avec la même clé : le même débit, une seule provision', async () => {
+    const world = litigationWorld();
+    const record = await caseAtFormalNotice(world);
+    const partner = await activePartner(world);
+    await expiredNotice(world, record.id);
+    const escalation = await requestBailiff(world, record.id, partner.partner.id);
+    const before = world.wallet.balances.get(CREDITOR_ID)!;
+    world.wallet.lostDebitResponses = 1;
+    await rejection(answer(world, escalation.decision.decision.id, 'approve'));
+    await answer(world, escalation.decision.decision.id, 'approve');
+    expect(caseOf(world, record.id).stage).toBe('bailiff');
+    expect(world.wallet.balances.get(CREDITOR_ID)).toBe(before - 60_000);
+    expect(world.litigation.quoteRows.get(escalation.quote.quote.id)?.debitRequestedAt).toBeNull();
+  });
+
+  it('écriture refusée alors que la décision attend encore : relue et réécrite avec le même débit (défaut 2)', async () => {
+    const world = litigationWorld();
+    const record = await caseAtFormalNotice(world);
+    const partner = await activePartner(world);
+    await expiredNotice(world, record.id);
+    const escalation = await requestBailiff(world, record.id, partner.partner.id);
+    const before = world.wallet.balances.get(CREDITOR_ID)!;
+    const debit = world.moneyWallet.debit.bind(world.moneyWallet);
+    world.moneyWallet.debit = async (input: Parameters<WalletGateway['debit']>[0]) => {
+      const result = await debit(input);
+      world.litigation.staleCommits = 1; // dossier modifié entre le débit et l'écriture
+      return result;
+    };
+    await answer(world, escalation.decision.decision.id, 'approve');
+    expect(caseOf(world, record.id).stage).toBe('bailiff');
+    expect(world.wallet.balances.get(CREDITOR_ID)).toBe(before - 60_000);
+    expect(world.wallet.refunds.size).toBe(0);
+    expect(world.litigation.provisionRows.size).toBe(1);
+  });
+
+  it('débit marqué que wallet n’a pas pu rendre à l’échéance : rendu par la tâche du contentieux (défaut 2)', async () => {
+    const world = litigationWorld();
+    const record = await caseAtFormalNotice(world);
+    const partner = await activePartner(world);
+    await expiredNotice(world, record.id);
+    const escalation = await requestBailiff(world, record.id, partner.partner.id);
+    const before = world.wallet.balances.get(CREDITOR_ID)!;
+    world.wallet.lostDebitResponses = 1;
+    await rejection(answer(world, escalation.decision.decision.id, 'approve'));
+    at(world, '2026-12-23T09:00:00.000Z');
+    world.wallet.unavailable = 1; // le rapprochement de l'échéance échoue
+    expect((await world.useCases.watchAmicable.execute()).decisionsExpired).toBe(1);
+    expect(world.wallet.balances.get(CREDITOR_ID)).toBe(before - 60_000);
+    expect(await world.useCases.settleProvisionDebits.execute()).toEqual({ settled: 1, failed: 0 });
+    expect(world.wallet.balances.get(CREDITOR_ID)).toBe(before);
+    expect(await world.useCases.settleProvisionDebits.execute()).toEqual({ settled: 0, failed: 0 });
+    expect(world.litigation.quoteRows.get(escalation.quote.quote.id)?.debitRequestedAt).toBeNull();
+  });
+
+  it('devis échu quand l’accord n’est plus possible (dossier suspendu) : devis expiré, dossier non clos (P1)', async () => {
+    const world = litigationWorld();
+    const record = await caseAtFormalNotice(world);
+    const partner = await activePartner(world);
+    await expiredNotice(world, record.id);
+    const escalation = await requestBailiff(world, record.id, partner.partner.id);
+    world.deps.cases.cases.get(record.id)!.status = 'suspended'; // contestation entre-temps
+    at(world, '2026-12-23T09:00:00.000Z');
+    expect((await world.useCases.watchAmicable.execute()).decisionsExpired).toBe(1);
+    expect(caseOf(world, record.id)).toMatchObject({ status: 'suspended', closureReason: null });
+    expect(world.money.closures.has(record.id)).toBe(false);
+    expect(world.litigation.quoteRows.get(escalation.quote.quote.id)?.status).toBe('expired');
+    expect(world.store.decisionRows.get(escalation.decision.decision.id)?.status).toBe('expired');
+    expect(eventsOf(world, 'recovery.case.closed')).toHaveLength(0);
+  });
+
+  it('devis échu : clôture et expiration dans une seule transaction (P1)', async () => {
+    const world = litigationWorld();
+    const record = await caseAtFormalNotice(world);
+    const partner = await activePartner(world);
+    await expiredNotice(world, record.id);
+    const escalation = await requestBailiff(world, record.id, partner.partner.id);
+    at(world, '2026-12-23T09:00:00.000Z');
+    world.litigation.staleCommits = 1; // écriture concurrente : rien n'est écrit, pas de clôture seule
+    expect((await world.useCases.watchAmicable.execute()).decisionsExpired).toBe(0);
+    expect(caseOf(world, record.id).status).toBe('active');
+    expect(world.money.closures.has(record.id)).toBe(false);
+    expect(world.store.decisionRows.get(escalation.decision.decision.id)?.status).toBe('pending');
+    expect((await world.useCases.watchAmicable.execute()).decisionsExpired).toBe(1);
+    expect(caseOf(world, record.id)).toMatchObject({
+      status: 'closed',
+      closureReason: 'abandoned_by_creditor',
+    });
+  });
+
+  it('échéancier signé : les devis en attente sont retirés, sans clôture (P1)', async () => {
+    const world = litigationWorld();
+    const record = await caseAtFormalNotice(world);
+    const partner = await activePartner(world);
+    await expiredNotice(world, record.id);
+    const escalation = await requestBailiff(world, record.id, partner.partner.id);
+    world.deps.cases.cases.get(record.id)!.stage = 'payment_plan';
+    expect(await world.useCases.withdrawPendingEscalations.execute({ caseId: record.id })).toBe(1);
+    expect(await world.useCases.withdrawPendingEscalations.execute({ caseId: record.id })).toBe(0);
+    expect(world.litigation.quoteRows.get(escalation.quote.quote.id)?.status).toBe('expired');
+    expect(world.store.decisionRows.get(escalation.decision.decision.id)?.status).toBe('expired');
+    at(world, '2026-12-23T09:00:00.000Z');
+    expect((await world.useCases.watchAmicable.execute()).decisionsExpired).toBe(0);
+    expect(caseOf(world, record.id).status).toBe('active');
+  });
+
+  it('saut vers l’huissier accepté : mise en demeure, devis tout de suite, étape ouverte au devis payé (P2)', async () => {
+    const world = litigationWorld();
+    const record = await activeCase(world, 'case-key-0001');
+    const partner = await activePartner(world);
+    const skip = await rejection(
+      asLegal(world, () =>
+        world.useCases.changeCaseStage.execute({
+          caseId: record.id,
+          toStage: 'bailiff',
+          reason: 'Le débiteur vend ses biens',
+          skipReason: 'asset_flight_risk',
+        }),
+      ),
+    );
+    expect(skip.code).toBe('RECOVERY_CREDITOR_APPROVAL_REQUIRED');
+    await answer(world, String(skip.details['decisionId']), 'approve', 'answer-skip');
+    // Avant la revue : étape huissier ouverte sans devis ni provision (commission du contentieux).
+    expect(caseOf(world, record.id)).toMatchObject({ stage: 'formal_notice', highestStage: 'formal_notice' });
+    const escalation = await requestBailiff(world, record.id, partner.partner.id);
+    expect(escalation.quote.quote.status).toBe('pending');
+    world.wallet.balances.set(CREDITOR_ID, (world.wallet.balances.get(CREDITOR_ID) ?? 0) + 100_000);
+    await answer(world, escalation.decision.decision.id, 'approve');
+    expect(caseOf(world, record.id)).toMatchObject({ stage: 'bailiff', highestStage: 'bailiff' });
+    expect([...world.litigation.provisionRows.values()]).toEqual([
+      expect.objectContaining({ amount: 60_000, feeQuoteId: escalation.quote.quote.id }),
+    ]);
   });
 });

@@ -5,6 +5,7 @@ import {
   archiveRule,
   CASE_FEE_NOTICE,
   caseFee,
+  COMMISSION_PERCENTAGE_ONLY,
   commission,
   type Offer,
   type PricedAmount,
@@ -173,13 +174,17 @@ function draftFrom(
   if (input.previousVersionId !== null && !UUID.test(input.previousVersionId)) {
     throw RecoveryErrors.invalid('previousVersionId', 'Identifiant invalide.');
   }
+  const mode = parseMode(input);
+  if (object === 'recovery_commission' && mode.kind === 'fixed') {
+    throw RecoveryErrors.invalid('mode', COMMISSION_PERCENTAGE_ONLY);
+  }
   return {
     label,
     creditorType,
     rule: {
       id: base.id,
       object,
-      mode: parseMode(input),
+      mode,
       bounds: {
         minimum: optionalAmount('minimum', input.minimum),
         maximum: optionalAmount('maximum', input.maximum),
@@ -518,6 +523,7 @@ export class SimulatePricingUseCase {
       const { rule } = await requireRule(this.deps.rules, input.ruleId);
       if (OBSOLETE_OBJECTS.has(rule.object))
         throw RecoveryErrors.invalid('ruleId', `Règle ${STUDY_FEE_OBSOLETE}.`);
+      if (!isSimulable(rule)) throw RecoveryErrors.invalid('ruleId', COMMISSION_PERCENTAGE_ONLY);
       return priceWithRule(rule, input.baseAmount, group);
     }
     const object = activeObject('object', input.object);
@@ -530,9 +536,14 @@ export class SimulatePricingUseCase {
       now,
     );
     if (!rule) throw RecoveryErrors.noApplicableRule(object);
+    if (!isSimulable(rule)) throw RecoveryErrors.invalid('object', COMMISSION_PERCENTAGE_ONLY);
     return priceWithRule(rule, input.baseAmount, group);
   }
 }
+
+/** Une commission en montant fixe (brouillon ou règle d'avant la décision du 2026-12-02) ne se simule pas. */
+const isSimulable = (rule: PricingRule) =>
+  !(rule.object === 'recovery_commission' && rule.mode.kind === 'fixed');
 
 /** Description lisible d'une commission (« 10 % à l'amiable, 15 % après mise en demeure… »). */
 export function describeCommission(rule: PricingRule): string {

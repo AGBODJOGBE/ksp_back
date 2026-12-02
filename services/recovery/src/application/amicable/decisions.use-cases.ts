@@ -100,7 +100,15 @@ export class ProposeSettlementUseCase {
     const record = requireCaseInScope(await this.deps.cases.find(requireCaseId(input.caseId)), staff);
     const id = stableId('recovery-settlement', record.id, staff.userId, key);
     const known = await this.deps.amicable.settlement(id);
-    if (known) return known;
+    if (known) {
+      // Même clé, autre saisie : refusée, jamais la première remise rendue en silence.
+      const same =
+        known.payNow === input.payNow &&
+        known.validUntil === requireDay('validUntil', input.validUntil) &&
+        known.note === optionalText('note', input.note, 1000);
+      if (!same) throw RecoveryErrors.keyReused();
+      return known;
+    }
     requireActive(record);
     const { settings } = await loadSettings(this.deps.settings);
     const scale = effectiveScale(record, settings);
@@ -385,6 +393,12 @@ export class ListMyDecisionsUseCase {
   }
 }
 
+/**
+ * Trace d'un saut vers l'huissier accepté (R-PR-03, R-PR-04) : le dossier, passé à la mise en demeure,
+ * peut recevoir tout de suite le devis de l'huissier.
+ */
+export const BAILIFF_SKIP_APPROVED = 'stage.bailiff_skip_approved';
+
 /** Effet d'une réponse du créancier : lignes et dossier à écrire. */
 interface Effect {
   record: RecoveryCaseRecord | null;
@@ -596,6 +610,19 @@ export class AnswerDecisionUseCase {
           },
           changes,
         );
+        if (move.change.to !== skip.to) {
+          // Saut vers l'huissier (R-PR-04) : l'étape s'ouvre au devis accepté et à la provision payée.
+          changes.evidence.push(
+            evidenceEntry(this.deps.ids, next, now, creditorActor(userId), {
+              action: BAILIFF_SKIP_APPROVED,
+              kind: 'stage_changed',
+              summary:
+                `Saut vers « ${STAGE_LABELS[skip.to]} » accepté : le devis de l’huissier est à soumettre au ` +
+                'créancier sans attendre le délai d’une mise en demeure ; l’étape s’ouvre à son acceptation ' +
+                'et au paiement de la provision',
+            }),
+          );
+        }
         return {
           record: next,
           summary: `Saut d’étape vers « ${STAGE_LABELS[skip.to]} » accepté par le créancier`,

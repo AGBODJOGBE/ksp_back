@@ -5,7 +5,7 @@ import {
   MANUAL_CLOSURE_REASONS,
   type ManualClosureReason,
   manualClosure,
-  provisionRemainder,
+  provisionsLeft,
 } from '../../domain/litigation';
 import { FIXED_RULES } from '../../domain/settings';
 import { longDay } from '../amicable/debtor-messages';
@@ -63,9 +63,16 @@ export async function settleLitigation(
   }
   const changes = noChanges();
   changes.evidence.push(...extra);
-  const remainder = provisionRemainder(
-    (await deps.litigation.provisions(caseId)).filter((provision) => provision.status === 'paid'),
-  );
+  // Reste calculé comme le remboursement : frais des actes imputés sur les provisions, la plus ancienne
+  // d'abord (une provision complémentaire couvre un dépassement antérieur), part déjà rendue retirée.
+  const [provisions, acts] = await Promise.all([
+    deps.litigation.provisions(caseId),
+    deps.litigation.caseActs(caseId),
+  ]);
+  const remainder = provisionsLeft(
+    provisions,
+    acts.reduce((sum, act) => sum + act.cost, 0),
+  ).reduce((sum, provision) => sum + provision.left, 0);
   if (remainder > 0 && !(await deps.amicable.hasEvidence(caseId, 'provision.remainder', new Date(0)))) {
     changes.evidence.push(
       evidenceEntry(deps.ids, record, now, SYSTEM, {

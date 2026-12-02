@@ -93,7 +93,11 @@ function tierKind(tiers: readonly PricingTier[]): TierKind | 'mixed' {
   return 'mixed';
 }
 
-/** Modes admis par objet (contrat) : frais de dossier en montants, commission en taux. */
+/**
+ * Modes admis par objet (contrat) : frais de dossier en montants, commission en taux. La commission est
+ * toujours un pourcentage (décision du 2026-12-02) : taux simple, tranches de taux ou taux par étape ;
+ * jamais un montant fixe, qui reste pour les frais de dossier.
+ */
 function modeAllowed(object: PricingObject, mode: PricingMode): boolean {
   switch (object) {
     case 'case_fee':
@@ -101,9 +105,18 @@ function modeAllowed(object: PricingObject, mode: PricingMode): boolean {
     case 'study_fee':
       return mode.kind === 'fixed';
     case 'recovery_commission':
-      return mode.kind !== 'tiered' || tierKind(mode.tiers) === 'rates';
+      return (
+        mode.kind === 'percentage' ||
+        mode.kind === 'by_stage' ||
+        (mode.kind === 'tiered' && tierKind(mode.tiers) === 'rates')
+      );
   }
 }
+
+/** Motif du refus d'une commission en montant fixe. */
+export const COMMISSION_PERCENTAGE_ONLY =
+  'La commission est toujours un pourcentage : taux simple (percentage), tranches de taux (tiered) ou ' +
+  'taux par étape (by_stage). Le montant fixe (fixed) ne vaut que pour les frais de dossier.';
 
 function tierProblems(tiers: readonly PricingTier[]): string[] {
   if (tiers.length === 0) return ['au moins une tranche'];
