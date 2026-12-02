@@ -192,10 +192,12 @@ describe('RecoveryGrpcAdapter : table confrontée à recovery.proto', () => {
     const body = new RegExp(`^message ${message} \\{\\r?\\n([\\s\\S]*?)^\\}`, 'm').exec(proto)?.[1];
     if (body === undefined) throw new Error(`message ${message} absent de recovery.proto`);
     return Object.fromEntries(
-      [...body.matchAll(/^\s*(repeated\s+)?(map<[^>]+>|[\w.]+)\s+(\w+)\s*=\s*\d+;/gm)].map((f) => [
-        camel(f[3]!),
-        { type: f[2]!, repeated: Boolean(f[1]) },
-      ]),
+      // Étiquette `optional` et options de champ (`[deprecated = true]`) admises.
+      [
+        ...body.matchAll(
+          /^\s*(?:optional\s+)?(repeated\s+)?(map<[^>]+>|[\w.]+)\s+(\w+)\s*=\s*\d+(?:\s*\[[^\]]*\])?;/gm,
+        ),
+      ].map((f) => [camel(f[3]!), { type: f[2]!, repeated: Boolean(f[1]) }]),
     );
   };
   const scalar: Record<string, string> = { string: 'str', int32: 'int', int64: 'int', bool: 'bool' };

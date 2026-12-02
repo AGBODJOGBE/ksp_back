@@ -5,6 +5,7 @@ import {
   type PromiseRecord,
   type SettlementRecord,
 } from '../../application/amicable/amicable.ports';
+import { planAwaiting } from '../../application/amicable/amicable-rules';
 import { type WorkItemView } from '../../application/amicable/case-work.use-cases';
 import { type DecisionView } from '../../application/amicable/decisions.use-cases';
 import { type PlanSimulation, type TermsInput } from '../../application/amicable/payment-plans.use-cases';
@@ -64,6 +65,9 @@ export function presentPlan(plan: PlanRecord): recoveryV1.PaymentPlan {
     signedAt: iso(plan.signedAt),
     missedCount: plan.installments.filter((installment) => installment.status === 'missed').length,
     createdAt: iso(plan.createdAt),
+    counterProposalOf: plan.counterProposalOf ?? '',
+    awaiting: planAwaiting(plan) ?? '',
+    rejectionReason: plan.rejectionReason ?? '',
   };
 }
 

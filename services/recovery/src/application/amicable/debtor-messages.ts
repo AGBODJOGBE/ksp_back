@@ -1,5 +1,5 @@
 import { pickChannel } from '../../domain/amicable';
-import { localDay, type LocalDay } from '../../domain/calendar';
+import { type LocalDay } from '../../domain/calendar';
 import { amountDue, evidenceEntry, SYSTEM } from '../cases/case-rules';
 import { displayNames } from '../cases/case-views';
 import { type EvidenceActor, noChanges, type RecoveryCaseRecord } from '../cases/ports';
@@ -25,7 +25,10 @@ const PURPOSE_LABELS: Record<MessagePurpose, string> = {
   amicable_step: 'Relance amiable',
   promise_followup: 'Relance après une promesse non tenue',
   installment_reminder: 'Rappel d’échéance',
+  installment_missed: 'Relance après une échéance manquée',
   plan_confirmed: 'Confirmation de l’échéancier signé',
+  plan_rejected: 'Réponse du chargé à la proposition d’échéancier (refus)',
+  plan_countered: 'Contre-proposition d’échéancier du chargé',
   formal_notice: 'Annonce de la mise en demeure',
   manual: 'Message du chargé',
 };
@@ -87,14 +90,14 @@ export function queuedMessage(
 }
 
 export type DeliveryOutcome =
-  | { status: 'sent'; channel: DebtorChannel; evidenceId: string; linkExpiresAt: Date }
-  | { status: 'unreachable' };
+  { status: 'sent'; channel: DebtorChannel; evidenceId: string } | { status: 'unreachable' };
 
 /**
- * Envoi d'un message au débiteur (ADR-061) : un lien personnel neuf (l'ancien est révoqué : « lien
- * renouvelé à chaque relance »), le canal choisi dans l'ordre réglé, puis l'appel à notification avec
- * les coordonnées du dossier, jamais conservées ailleurs. L'envoi réussi entre au journal de preuve
- * (message envoyé, canal, statut de remise) et dans les contacts, avec la ligne de la file.
+ * Envoi d'un message au débiteur (ADR-061 amendé) : son lien personnel, le même dans tous les messages
+ * jusqu'à la clôture (neuf s'il n'en a pas, ou si ses coordonnées ont changé), le canal choisi dans
+ * l'ordre réglé, puis l'appel à notification avec les coordonnées du dossier, jamais conservées
+ * ailleurs. L'envoi réussi entre au journal de preuve (message envoyé, canal, statut de remise) et dans
+ * les contacts, avec la ligne de la file.
  */
 export class DebtorMessenger {
   private readonly links: DebtorLinks;
@@ -124,7 +127,7 @@ export class DebtorMessenger {
     if (!channel) return { status: 'unreachable' };
 
     const link = await this.links.issue({ caseId: record.id, debtorId: debtor.id });
-    const variables = await this.variables(record, message, link.url, link.expiresAt);
+    const variables = await this.variables(record, message, link.url);
     if (debtor.kind === 'person' && debtor.firstNames)
       variables['first_name'] = debtor.firstNames.slice(0, 100);
     const sent = await this.deps.notifier.sendToDebtor({
@@ -133,7 +136,7 @@ export class DebtorMessenger {
       phone,
       email,
       variables,
-      // Une clé par lien : un renvoi après une panne porte le nouveau lien, jamais l'ancien révoqué.
+      // Une clé par lien : un renvoi après un remplacement porte le nouveau lien, jamais l'ancien révoqué.
       idempotencyKey: `${message.dedupeKey}:${link.accessId}`,
     });
 
@@ -144,7 +147,7 @@ export class DebtorMessenger {
         kind: 'message_sent',
         summary:
           `${PURPOSE_LABELS[message.purpose]} envoyée par ${CHANNEL_LABELS[channel]}, avec le lien personnel ` +
-          `du débiteur (valable jusqu’au ${longDay(localDay(link.expiresAt))})`,
+          'du débiteur (valable jusqu’à la clôture du dossier)',
       }),
       ...(options.evidenceId ? { id: options.evidenceId } : {}),
       channel,
@@ -181,27 +184,26 @@ export class DebtorMessenger {
     if (options.stored) amicable.messageUpdates.push(delivered);
     else amicable.messages.push(delivered);
     await this.deps.amicable.commit({ touch: { caseId: record.id, at: now }, changes, amicable });
-    return { status: 'sent', channel, evidenceId: evidence.id, linkExpiresAt: link.expiresAt };
+    return { status: 'sent', channel, evidenceId: evidence.id };
   }
 
-  /** Variables du modèle : nom du créancier (seule donnée du créancier montrée), dossier, montants, lien. */
+  /**
+   * Variables du modèle : nom du créancier (seule donnée du créancier montrée), dossier, montants, lien
+   * (sans date de fin : il vaut jusqu'à la clôture).
+   */
   private async variables(
     record: RecoveryCaseRecord,
     message: DebtorMessageRecord,
     url: string,
-    expiresAt: Date,
   ): Promise<Record<string, string>> {
     const names = await displayNames(this.deps.directory, [record.creditor], []);
     const due = amountText(amountDue(record));
-    const expiresOn = longDay(localDay(expiresAt));
     return {
       creditor_name: (names.holder(record.creditor) || 'votre créancier').slice(0, 200),
       case_number: record.number,
       amount_due: due,
       amount: due,
       link: url,
-      link_expires_on: expiresOn,
-      expires_on: expiresOn,
       ...message.variables,
     };
   }

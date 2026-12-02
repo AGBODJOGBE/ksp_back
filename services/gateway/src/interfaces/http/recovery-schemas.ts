@@ -29,6 +29,7 @@ const claimInput = z.strictObject({
   amount: money,
   dueDate: day,
   description: z.string().max(300).optional(),
+  evidenceFileIds: z.array(z.guid()).max(20).optional(),
 });
 const priorEffort = z.strictObject({
   remindersCount: z.number().int().min(0).max(1000),
@@ -71,8 +72,13 @@ const updateCaseRequest = z.strictObject({
   input: caseInput,
   completionNote: z.string().max(2000).optional(),
 });
-const addDocumentRequest = z.strictObject({ fileId: z.guid(), label: z.string().min(1).max(140).optional() });
+const addDocumentRequest = z.strictObject({
+  fileId: z.guid(),
+  label: z.string().min(1).max(140).optional(),
+  claimIds: z.array(z.guid()).max(200).optional(),
+});
 const prepareMandateRequest = z.strictObject({ duplicatesAcknowledged: z.boolean().optional() });
+const createFilingRequest = z.strictObject({ cases: z.array(caseInput).min(1).max(50) });
 const createImportRequest = z.strictObject({
   kind: z.enum(['b2b', 'b2c']),
   fileId: z.guid(),
@@ -201,6 +207,16 @@ const planProposalRequest = z.strictObject({ terms: planTerms, note: z.string().
 const planApprovalRequest = z.strictObject({
   decision: z.enum(['approve', 'reject']),
   note: z.string().max(1000).optional(),
+});
+const debtorPlanReviewRequest = z.strictObject({
+  decision: z.enum(['approve', 'reject', 'counter_propose']),
+  reason: z.string().min(3).max(500).optional(),
+  terms: planTerms.optional(),
+  note: z.string().max(1000).optional(),
+});
+const debtorLinkRenewalRequest = z.strictObject({
+  debtorId: z.guid(),
+  reason: z.string().max(500).optional(),
 });
 const settlementRequest = z.strictObject({
   payNow: money,
@@ -335,6 +351,10 @@ const scoreWeights = z.strictObject({
   validContacts: z.number().int().min(0).max(100),
   partialPayments: z.number().int().min(0).max(100),
 });
+const amicableStep = z.strictObject({
+  offsetDays: z.number().int().min(0).max(89),
+  action: z.enum(['message', 'call', 'letter_or_email', 'visit']),
+});
 const settings = z.strictObject({
   minimumCaseAmount: money,
   feePaymentDays: z.number().int().min(1).max(30),
@@ -360,6 +380,9 @@ const settings = z.strictObject({
   partnerSilenceAlertDays: z.number().int().min(3).max(60),
   debtorSessionMinutes: z.number().int().min(5).max(120),
   unrecoverableAfterMonths: z.number().int().min(1).max(24),
+  // Ajoutés après coup (ADR-061 amendé) : absents, inchangés chez recovery.
+  amicableSequence: z.array(amicableStep).min(1).max(20).optional(),
+  installmentReminderDaysBefore: z.number().int().min(0).max(15).optional(),
 });
 const holiday = z.strictObject({ date: day, label: z.string().min(1).max(100) });
 const holidays = z.strictObject({ holidays: z.array(holiday).max(40) });
@@ -374,6 +397,8 @@ export const recoveryBodies = {
   recoveryUpdateCase: updateCaseRequest,
   recoveryAddCaseDocument: addDocumentRequest,
   recoveryPrepareMandate: prepareMandateRequest,
+  recoveryCreateCaseFiling: createFilingRequest,
+  recoveryPrepareFilingMandate: prepareMandateRequest,
   recoveryCreateCaseImport: createImportRequest,
   recoveryUpdateCaseImportLine: updateImportLineRequest,
   recoveryAnswerDecision: answerDecisionRequest,
@@ -397,6 +422,8 @@ export const recoveryBodies = {
   recoveryAdminAddNote: noteRequest,
   recoveryAdminProposePaymentPlan: planProposalRequest,
   recoveryAdminApprovePaymentPlan: planApprovalRequest,
+  recoveryAdminReviewDebtorPaymentPlan: debtorPlanReviewRequest,
+  recoveryAdminRenewDebtorLink: debtorLinkRenewalRequest,
   recoveryAdminProposeSettlement: settlementRequest,
   recoveryAdminChangeStage: stageChangeRequest,
   recoveryAdminIssueFormalNotice: formalNoticeRequest,

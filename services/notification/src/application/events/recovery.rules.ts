@@ -169,10 +169,11 @@ export const RECOVERY_RULES: { readonly [T in RecoveryEventType]?: EventRule<T> 
     }),
   ],
 
+  // Les frais de dossier sont les frais d'étude du dossier, jamais remboursés (décision du
+  // 2026-11-25) : `refundedAmount` (obsolète, toujours 0) n'est plus lu.
   'recovery.case.rejected': (event, context) => [
     toCreditor(event, 'recovery.case_rejected.customer', caseLink(context, event), {
       reason: REJECTION_REASONS[event.reason],
-      ...(event.refundedAmount.amount > 0 ? { refunded: formatXof(event.refundedAmount.amount) } : {}),
     }),
   ],
 

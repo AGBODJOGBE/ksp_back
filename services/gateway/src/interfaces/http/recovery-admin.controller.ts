@@ -104,6 +104,14 @@ export class RecoveryAdminHttpController {
     });
   }
 
+  @Route('recoveryAdminRenewDebtorLink')
+  renewDebtorLink(@Param('id') id: unknown, @Body() body: unknown) {
+    return this.recovery.call('recoveryAdminRenewDebtorLink', {
+      params: { id: idFrom(id) },
+      body: parseBody(requestBodies.recoveryAdminRenewDebtorLink, body),
+    });
+  }
+
   @Route('recoveryAdminAddNote')
   addNote(@Param('id') id: unknown, @Body() body: unknown) {
     return this.recovery.call('recoveryAdminAddNote', {
@@ -130,6 +138,19 @@ export class RecoveryAdminHttpController {
     return this.recovery.call('recoveryAdminApprovePaymentPlan', {
       params: { id: idFrom(id) },
       body: parseBody(requestBodies.recoveryAdminApprovePaymentPlan, body),
+    });
+  }
+
+  @Route('recoveryAdminReviewDebtorPaymentPlan')
+  reviewDebtorPaymentPlan(
+    @Param('id') id: unknown,
+    @Body() body: unknown,
+    @Headers('idempotency-key') key: unknown,
+  ) {
+    return this.recovery.call('recoveryAdminReviewDebtorPaymentPlan', {
+      params: { id: idFrom(id) },
+      body: parseBody(requestBodies.recoveryAdminReviewDebtorPaymentPlan, body),
+      idempotencyKey: keyFrom(key),
     });
   }
 

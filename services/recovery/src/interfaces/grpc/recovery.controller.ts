@@ -6,7 +6,11 @@ import {
   type DebtorSessionUse,
 } from '../../application/debtor-access/debtor-access.use-cases';
 import { RECOVERY_USE_CASES, type RecoveryUseCases } from '../../application/use-cases';
+import { RecoveryErrors } from '../../application/shared/errors';
 import { debtorSessionToken } from './debtor-session';
+
+/** `link_expires_at` d'un lien valable jusqu'à la clôture (contrat : date lointaine, ADR-061 amendé). */
+const UNTIL_CLOSURE = new Date('9999-12-31T23:59:59.999Z');
 import {
   caseInputOf,
   importValuesOf,
@@ -14,6 +18,7 @@ import {
   presentCase,
   presentDashboard,
   presentDocument,
+  presentFiling,
   presentImport,
   presentJournal,
   presentOverview,
@@ -81,6 +86,7 @@ export class RecoveryCreditorGrpcController implements recoveryV1.RecoveryCredit
     });
     return {
       caseFee: money(estimate.caseFee),
+      caseFeeNotice: estimate.caseFeeNotice,
       commissionSummary: estimate.commissionSummary,
       stageRates: estimate.stageRates,
       minimumAmountDue: money(estimate.minimumAmountDue),
@@ -121,7 +127,7 @@ export class RecoveryCreditorGrpcController implements recoveryV1.RecoveryCredit
     request: recoveryV1.AddCaseDocumentRequest,
   ): Promise<recoveryV1.AddCaseDocumentResponse> {
     const document = await this.useCases.addCaseDocument.execute(request);
-    return { document: presentDocument(document) };
+    return { document: presentDocument(document, '', document.claimIds) };
   }
 
   async prepareMandate(
@@ -137,6 +143,41 @@ export class RecoveryCreditorGrpcController implements recoveryV1.RecoveryCredit
 
   async payCaseFee(request: recoveryV1.PayCaseFeeRequest): Promise<recoveryV1.PayCaseFeeResponse> {
     return { case: presentCase(await this.useCases.payCaseFee.execute(request)) };
+  }
+
+  // Dépôt groupé (ADR-060, complément du 2026-12-01) : saisie, mandat signé une fois, débit unique.
+
+  async createCaseFiling(
+    request: recoveryV1.CreateCaseFilingRequest,
+  ): Promise<recoveryV1.CreateCaseFilingResponse> {
+    const result = await this.useCases.createCaseFiling.execute({
+      idempotencyKey: request.idempotencyKey,
+      cases: request.cases.map((input, index) => {
+        const data = caseInputOf(input);
+        if (!data) throw RecoveryErrors.invalid(`cases[${index}]`, 'Saisie du dossier obligatoire.');
+        return data;
+      }),
+    });
+    return { filing: presentFiling(result.view), created: result.created };
+  }
+
+  async getCaseFiling(request: recoveryV1.GetCaseFilingRequest): Promise<recoveryV1.GetCaseFilingResponse> {
+    return { filing: presentFiling(await this.useCases.getCaseFiling.execute(request)) };
+  }
+
+  async prepareFilingMandate(
+    request: recoveryV1.PrepareFilingMandateRequest,
+  ): Promise<recoveryV1.PrepareFilingMandateResponse> {
+    const result = await this.useCases.prepareFilingMandate.execute(request);
+    return {
+      filing: presentFiling(result.view),
+      documentId: result.documentId,
+      signatureRequestId: result.signatureRequestId,
+    };
+  }
+
+  async payFilingFee(request: recoveryV1.PayFilingFeeRequest): Promise<recoveryV1.PayFilingFeeResponse> {
+    return { filing: presentFiling(await this.useCases.payFilingFee.execute(request)) };
   }
 
   async listMyCases(request: recoveryV1.ListMyCasesRequest): Promise<recoveryV1.ListMyCasesResponse> {
@@ -303,7 +344,9 @@ export class RecoveryDebtorGrpcController implements recoveryV1.RecoveryDebtorSe
     return {
       creditorName: access.creditorName,
       phoneMasked: access.contactMasked,
-      linkExpiresAt: access.linkExpiresAt.toISOString(),
+      // Lien d'un dossier en cours : valable jusqu'à la clôture, date lointaine au contrat.
+      linkExpiresAt: (access.linkExpiresAt ?? UNTIL_CLOSURE).toISOString(),
+      linkValidUntilClosure: access.linkExpiresAt === null,
     };
   }
 
@@ -347,7 +390,10 @@ export class RecoveryDebtorGrpcController implements recoveryV1.RecoveryDebtorSe
     metadata?: Metadata,
   ): Promise<recoveryV1.GetDebtorCaseResponse> {
     const { caseId, debtorId } = await this.debtorSession(metadata, 'read');
-    return { case: presentDebtorCase(await this.useCases.getDebtorCase.execute({ caseId, debtorId })) };
+    const view = await this.useCases.getDebtorCase.execute({ caseId, debtorId });
+    return {
+      case: presentDebtorCase(await this.useCases.addDebtorProcedure.execute(view, { caseId, debtorId })),
+    };
   }
 
   async createDebtorPayment(
@@ -688,6 +734,31 @@ export class RecoveryAdminGrpcController implements recoveryV1.RecoveryAdminServ
     request: recoveryV1.ApprovePaymentPlanRequest,
   ): Promise<recoveryV1.ApprovePaymentPlanResponse> {
     return { plan: presentPlan(await this.useCases.approvePaymentPlan.execute(request)) };
+  }
+
+  async reviewDebtorPaymentPlan(
+    request: recoveryV1.ReviewDebtorPaymentPlanRequest,
+  ): Promise<recoveryV1.ReviewDebtorPaymentPlanResponse> {
+    const plan = await this.useCases.reviewDebtorPaymentPlan.execute({
+      planId: request.planId,
+      decision: request.decision,
+      reason: request.reason,
+      terms: termsInputOf(request.terms),
+      note: request.note,
+      idempotencyKey: request.idempotencyKey,
+    });
+    return { plan: presentPlan(plan) };
+  }
+
+  async renewDebtorLink(
+    request: recoveryV1.RenewDebtorLinkRequest,
+  ): Promise<recoveryV1.RenewDebtorLinkResponse> {
+    const renewal = await this.useCases.renewDebtorLink.execute(request);
+    return {
+      debtorId: renewal.debtorId,
+      renewedAt: renewal.renewedAt.toISOString(),
+      previousRevoked: renewal.previousRevoked,
+    };
   }
 
   async proposeSettlement(

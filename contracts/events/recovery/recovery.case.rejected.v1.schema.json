@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.ksp.bj/events/recovery/recovery.case.rejected.v1.schema.json",
   "title": "recovery.case.rejected",
-  "description": "Dossier irrecevable (4.4), ou classé faute de complément dans le délai (reason = incomplete) : frais de dossier remboursés au portefeuille, moins le forfait d'étude (à valider pour un dossier classé). Identifiants et montants seulement : ni nom, ni téléphone, ni adresse du débiteur (ADR-060).",
+  "description": "Dossier irrecevable (4.4), ou classé faute de complément dans le délai (reason = incomplete). Les frais de dossier sont les frais d'étude du dossier, jamais remboursés (décision du 2026-11-25) : refundedAmount est obsolète et vaut toujours 0. Identifiants et montants seulement : ni nom, ni téléphone, ni adresse du débiteur (ADR-060).",
   "x-event-type": "recovery.case.rejected",
   "x-event-version": 1,
   "type": "object",
@@ -56,7 +56,8 @@
       "enum": ["prescribed", "illegal", "no_evidence", "debtor_unreachable", "other", "incomplete"]
     },
     "refundedAmount": {
-      "$ref": "#/$defs/moneyOrZero"
+      "$ref": "#/$defs/moneyOrZero",
+      "description": "Obsolète : toujours 0, les frais de dossier ne sont plus remboursés"
     },
     "rejectedAt": {
       "type": "string",

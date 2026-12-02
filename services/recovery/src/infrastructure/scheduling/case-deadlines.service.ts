@@ -10,9 +10,9 @@ import { RECOVERY_USE_CASES, type RecoveryUseCases } from '../../application/use
 export const CASE_DEADLINES_INTERVAL_MS = Symbol('CASE_DEADLINES_INTERVAL_MS');
 
 /**
- * Tâche planifiée interne : échéances des dossiers (ADR-060, point 17) — brouillons non payés
- * supprimés (R-SD-04), dossiers sans complément classés (4.4), remboursements et forfaits d'étude
- * repris. Plusieurs instances peuvent tourner : chaque écriture est conditionnée par la version du
+ * Tâche planifiée interne : échéances des dossiers (ADR-060, point 17) — brouillons et dépôts groupés
+ * non payés supprimés (R-SD-04), débits sans réponse rapprochés, dossiers sans complément classés
+ * (4.4). Plusieurs instances peuvent tourner : chaque écriture est conditionnée par la version du
  * dossier, chaque appel à wallet est idempotent. Intervalle 0 : tâche désactivée.
  */
 @Injectable()
@@ -42,10 +42,10 @@ export class CaseDeadlinesService implements OnApplicationBootstrap, BeforeAppli
     this.running = true;
     try {
       const report = await this.useCases.watchCaseDeadlines.execute();
-      if (report.deleted || report.reconciled || report.closed || report.settled) {
+      if (report.deleted || report.reconciled || report.closed) {
         this.logger.log(
           `Échéances des dossiers : ${report.deleted} supprimé(s), ${report.reconciled} paiement(s) rapproché(s), ` +
-            `${report.closed} classé(s), ${report.settled} remboursement(s) repris`,
+            `${report.closed} classé(s)`,
         );
       }
       if (report.failed)

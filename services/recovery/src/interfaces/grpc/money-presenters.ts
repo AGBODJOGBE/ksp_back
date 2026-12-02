@@ -1,4 +1,5 @@
 import { type recoveryV1 } from '@ksp/contracts';
+import { type PlanRecord, type SettlementRecord } from '../../application/amicable/amicable.ports';
 import { type DebtorCaseView } from '../../application/debtor-space/debtor-space.use-cases';
 import {
   type CollectionRecord,
@@ -8,6 +9,7 @@ import {
 } from '../../application/money/money.ports';
 import { type MoneyCaseView, type OfflinePaymentView } from '../../application/money/money-views';
 import { localDay } from '../../domain/calendar';
+import { presentPlan, presentSettlement } from './amicable-presenters';
 import { actorOf, presentCase, presentPlanScale } from './case-presenters';
 import { money } from './presenters';
 
@@ -119,8 +121,13 @@ export function presentRemittance(remittance: RemittanceRecord): recoveryV1.Remi
   };
 }
 
-/** Situation du débiteur (partie 7) : son dossier seulement, le créancier par son nom. */
-export function presentDebtorCase(view: DebtorCaseView): recoveryV1.DebtorCaseView {
+/**
+ * Situation du débiteur (partie 7) : son dossier seulement, le créancier par son nom ; son échéancier et
+ * la remise qui lui est offerte (procédure amiable), s'ils sont fournis.
+ */
+export function presentDebtorCase(
+  view: DebtorCaseView & { plan?: PlanRecord | null; settlementOffer?: SettlementRecord | null },
+): recoveryV1.DebtorCaseView {
   return {
     caseNumber: view.caseNumber,
     creditorName: view.creditorName,
@@ -147,8 +154,8 @@ export function presentDebtorCase(view: DebtorCaseView): recoveryV1.DebtorCaseVi
       label: document.label,
       kind: document.kind,
     })),
-    plan: undefined,
-    settlementOffer: undefined,
+    plan: view.plan ? presentPlan(view.plan) : undefined,
+    settlementOffer: view.settlementOffer ? presentSettlement(view.settlementOffer) : undefined,
     planScale: presentPlanScale(view.planScale),
     status: view.status,
     disputes: view.disputes.map(presentDispute),

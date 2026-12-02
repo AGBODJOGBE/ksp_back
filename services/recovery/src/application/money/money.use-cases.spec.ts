@@ -158,16 +158,16 @@ describe('argent du recouvrement (R3 : UC-RC-11, 22, 28 ; ADR-060 points 4 à 11
         totalCollected: { amount: 750_000, currency: 'XOF' },
         settlementCertificateDocumentId: certificate!.id,
       });
-      // Lien neuf en lecture seule (attestation et reçus), valable 30 jours après la clôture, remis avec
-      // l'attestation ; l'ancien est révoqué.
+      // Le même lien, gardé en lecture seule (attestation et reçus) 30 jours après la clôture, remis
+      // avec l'attestation (ADR-061 amendé).
       const active = (world.deps.debtorAccess.store as MemoryDebtorAccessStore).activeOf(debtorId)!;
-      expect(active.id).not.toBe(before.accessId);
+      expect(active.id).toBe(before.accessId);
       const closedAt = (await world.money.money(record.id)).closure!.closedAt;
       expect(active.link.expiresAt).toEqual(new Date(closedAt.getTime() + 30 * 86_400_000));
       expect(world.notifier.sent.get(`settlement-certificate:${record.id}:${active.id}`)).toMatchObject({
         message: 'settlement_certificate',
         channel: 'whatsapp',
-        variables: { link: expect.stringMatching(/^https:\/\/ksp\.bj\/recouvrement\/[A-Za-z0-9_-]{43}$/) },
+        variables: { link: before.url },
       });
       expect((await world.money.money(record.id)).closure?.completedAt).not.toBeNull();
       // Le minimum de commission au cumul : aucune borne ici, 10 % du tout.

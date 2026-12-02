@@ -250,10 +250,12 @@ describe('dossiers du créancier (R2 : UC-RC-01, 03, 04, 05)', () => {
       );
       expect(prepared.view.record).toMatchObject({
         status: 'draft',
-        fee: { amount: 25_000, studyFee: 5_000 },
+        // Forfait d'étude supprimé : la règle publiée du monde de test est ignorée.
+        fee: { amount: 25_000, studyFee: 0 },
         pricing: {
           commissionSummary: '10 % à l’amiable, 15 % après mise en demeure, 20 % au contentieux',
           feeRuleVersion: 1,
+          studyFeeRuleId: null,
         },
         mandate: {
           documentId: prepared.documentId,

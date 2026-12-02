@@ -85,6 +85,35 @@ export class RecoveryHttpController {
     });
   }
 
+  @Route('recoveryCreateCaseFiling')
+  createCaseFiling(@Body() body: unknown, @Headers('idempotency-key') key: unknown) {
+    return this.recovery.call('recoveryCreateCaseFiling', {
+      body: parseBody(requestBodies.recoveryCreateCaseFiling, body),
+      idempotencyKey: keyFrom(key),
+    });
+  }
+
+  @Route('recoveryGetCaseFiling')
+  getCaseFiling(@Param('id') id: unknown) {
+    return this.recovery.call('recoveryGetCaseFiling', { params: { id: idFrom(id) } });
+  }
+
+  @Route('recoveryPrepareFilingMandate')
+  prepareFilingMandate(@Param('id') id: unknown, @Body() body: unknown) {
+    return this.recovery.call('recoveryPrepareFilingMandate', {
+      params: { id: idFrom(id) },
+      body: parseBody(requestBodies.recoveryPrepareFilingMandate, body),
+    });
+  }
+
+  @Route('recoveryPayFilingFee')
+  payFilingFee(@Param('id') id: unknown, @Headers('idempotency-key') key: unknown) {
+    return this.recovery.call('recoveryPayFilingFee', {
+      params: { id: idFrom(id) },
+      idempotencyKey: keyFrom(key),
+    });
+  }
+
   @Route('recoveryListMyCaseJournal')
   listMyCaseJournal(@Param('id') id: unknown, @Query() query: QueryParams) {
     return this.recovery.call('recoveryListMyCaseJournal', {

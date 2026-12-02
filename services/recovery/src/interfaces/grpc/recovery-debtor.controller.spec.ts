@@ -80,7 +80,8 @@ describe('RecoveryDebtorGrpcController (ADR-061)', () => {
     await expect(gateway(() => controller.openDebtorAccess({ token }))).resolves.toEqual({
       creditorName: 'SARL Bénin Propre',
       phoneMasked: '+229 01 ** ** ** 45',
-      linkExpiresAt: '2026-12-20T09:00:00.000Z',
+      linkExpiresAt: '9999-12-31T23:59:59.999Z',
+      linkValidUntilClosure: true,
     });
     await expect(gateway(() => controller.sendDebtorAccessCode({ token }))).resolves.toEqual({
       channel: 'whatsapp',

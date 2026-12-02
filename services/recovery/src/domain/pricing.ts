@@ -9,7 +9,28 @@ import { type Outcome, refusal, success } from './outcome';
  * fois, au franc inférieur pour une commission. Les règles de la gestion locative, des annonces et des
  * abonnements vivent dans rental et billing.
  */
+/**
+ * `study_fee` (forfait d'étude) est obsolète (décision du 2026-11-25, confirmée le 2026-12-01) : les
+ * frais de dossier sont les frais d'étude du dossier et ne sont jamais remboursés. La valeur reste au
+ * contrat (énumération existante) ; aucune règle de cet objet ne se publie plus, et les règles déjà
+ * enregistrées sont ignorées.
+ */
 export type PricingObject = 'case_fee' | 'recovery_commission' | 'study_fee';
+
+/**
+ * Mention des frais de dossier montrée au créancier avant l'envoi (estimation, dépôt groupé) et
+ * reprise par le mandat.
+ */
+export const CASE_FEE_NOTICE =
+  'Frais d’étude du dossier, non remboursables : ils restent acquis à KSP que le dossier soit accepté, ' +
+  'refusé, classé faute de complément ou irrecouvrable.';
+
+/** Objet tarifaire obsolète : forfait d'étude (voir `PricingObject`). */
+export const OBSOLETE_OBJECTS: ReadonlySet<PricingObject> = new Set(['study_fee']);
+
+/** Motif du refus d'une règle de forfait d'étude. */
+export const STUDY_FEE_OBSOLETE =
+  'forfait d’étude supprimé : les frais de dossier sont les frais d’étude du dossier, jamais remboursés';
 export type Offer = 'b2b' | 'b2c' | 'rent' | 'any';
 export type RuleStatus = 'draft' | 'pending_approval' | 'published' | 'archived';
 
@@ -125,6 +146,7 @@ function modeProblems(mode: PricingMode): string[] {
 
 /** Problèmes qui empêchent la publication (`RECOVERY_PRICING_RULE_INVALID`). Vide = publiable. */
 export function ruleProblems(rule: PricingRule): string[] {
+  if (OBSOLETE_OBJECTS.has(rule.object)) return [STUDY_FEE_OBSOLETE];
   const problems = [...modeProblems(rule.mode)];
   if (problems.length === 0 && !modeAllowed(rule.object, rule.mode)) {
     problems.push(`mode ${rule.mode.kind} impossible pour ${rule.object}`);
@@ -198,6 +220,7 @@ export function approveRule(
   if (rule.status !== 'pending_approval') {
     return refusal('RECOVERY_INVALID_TRANSITION', 'Seule une règle en attente de validation se valide');
   }
+  if (OBSOLETE_OBJECTS.has(rule.object)) return refusal('RECOVERY_PRICING_RULE_INVALID', STUDY_FEE_OBSOLETE);
   if (approver === rule.createdBy) {
     return refusal('RECOVERY_APPROVAL_BY_REQUESTER', 'Un tarif négocié est validé par une deuxième personne');
   }
@@ -308,7 +331,11 @@ function tieredNumerator(tiers: readonly PricingTier[], cumulative: number): num
   return numerator;
 }
 
-/** Frais de dossier selon le montant dû (R-SD-04) : montant fixe, ou montant de la tranche du dû. */
+/**
+ * Frais de dossier selon le montant dû (R-SD-04) : montant fixe, ou montant de la tranche du dû. Ce
+ * sont les frais d'étude du dossier : payés à l'envoi, jamais remboursés (dossier accepté, refusé,
+ * classé faute de complément ou irrecouvrable ; décision du 2026-11-25).
+ */
 export function caseFee(rule: PricingRule, amountDue: number): PricedAmount {
   const raw =
     rule.mode.kind === 'fixed'
@@ -317,31 +344,6 @@ export function caseFee(rule: PricingRule, amountDue: number): PricedAmount {
         ? (tierFor(rule.mode.tiers, amountDue).fixedAmount ?? 0)
         : 0;
   return bounded(raw, rule.bounds);
-}
-
-/**
- * Forfait d'étude retenu sur les frais remboursés d'un dossier refusé (4.4), jamais plus que les frais.
- */
-export function studyFee(rule: PricingRule, paidCaseFee: number): number {
-  const raw = rule.mode.kind === 'fixed' ? rule.mode.fixedAmount : 0;
-  return Math.min(bounded(raw, rule.bounds).amount, paidCaseFee);
-}
-
-export interface FeeRefund {
-  /** Forfait d'étude gardé par KSP. */
-  retained: number;
-  /** Remboursé au portefeuille du créancier. */
-  refunded: number;
-}
-
-/**
- * Remboursement des frais de dossier d'un dossier refusé (4.4, décision du 2026-11-20) : irrecevable
- * ou classé faute de complément, les frais payés sont remboursés moins le forfait d'étude. Sans règle
- * de forfait d'étude publiée, tout est remboursé.
- */
-export function rejectionRefund(studyRule: PricingRule | null, paidCaseFee: number): FeeRefund {
-  const retained = studyRule === null ? 0 : studyFee(studyRule, paidCaseFee);
-  return { retained, refunded: paidCaseFee - retained };
 }
 
 export interface CommissionInput {

@@ -82,6 +82,13 @@ export interface ClaimInput {
   amount?: Money | undefined;
   dueDate: string;
   description: string;
+  /**
+   * Pièces qui prouvent cette créance (fichiers recovery_evidence, 20 au plus) ; une même pièce
+   * peut servir à plusieurs créances du dossier. Dépôt groupé : au moins une par créance. Dossier
+   * seul (CreateCase, UpdateCase) : si aucune créance n'en cite, chaque pièce vaut pour toutes les
+   * créances ; sinon chaque créance en cite au moins une et chaque pièce sert au moins une créance.
+   */
+  evidenceFileIds: string[];
 }
 
 export interface Claim {
@@ -90,6 +97,8 @@ export interface Claim {
   amount?: Money | undefined;
   dueDate: string;
   description: string;
+  /** Pièces qui prouvent cette créance (fichiers file). */
+  evidenceFileIds: string[];
 }
 
 /** Démarches déjà faites par le créancier (étape 5 du formulaire). */
@@ -162,6 +171,8 @@ export interface CaseDocument {
   visibleToDebtor: boolean;
   /** Montrée au partenaire assigné (R-AR-02), posé pièce par pièce par le juriste. */
   visibleToPartner: boolean;
+  /** Justificatif : créances du dossier qu'il prouve (identifiants Claim.id) ; vide sinon. */
+  claimIds: string[];
 }
 
 export interface Installment {
@@ -208,6 +219,16 @@ export interface PaymentPlan {
   signedAt: string;
   missedCount: number;
   createdAt: string;
+  /** Contre-proposition du chargé : proposition du débiteur qu'elle remplace (close en "cancelled"). */
+  counterProposalOf: string;
+  /**
+   * Qui doit agir sur un échéancier en cours d'accord : "agent" (proposition du débiteur à valider
+   * par le chargé : « en attente de validation »), "supervisor" (hors barème), "creditor"
+   * (pending_creditor), "debtor_signature" (protocole envoyé à la signature) ; vide sinon.
+   */
+  awaiting: string;
+  /** Motif du refus d'une proposition du débiteur par le chargé, montré au débiteur ; vide sinon. */
+  rejectionReason: string;
 }
 
 export interface PromiseToPay {
@@ -360,14 +381,15 @@ export interface Provision {
   refunded?: Money | undefined;
 }
 
+/** Frais de dossier : les frais d'étude du dossier, jamais remboursés (décision du 2026-11-25). */
 export interface CaseFee {
   amount?:
     | Money
     | undefined;
-  /** "unpaid", "paid", "refunded". */
+  /** "unpaid" ou "paid" ("refunded" est obsolète : plus jamais rendu). */
   status: string;
   paidAt: string;
-  /** Remboursé au portefeuille si le dossier est irrecevable (frais moins le forfait d'étude). */
+  /** Obsolète : toujours 0 (les frais de dossier ne sont plus remboursés). */
   refundedAmount?: Money | undefined;
   walletTransactionId: string;
 }
@@ -493,6 +515,8 @@ export interface RecoveryCase {
   rejectionReason: string;
   /** Remises pour paiement immédiat du dossier (R-PR-05), la plus récente d'abord (ajout facultatif). */
   settlements: Settlement[];
+  /** Dépôt groupé du dossier (CaseFiling), vide pour un dossier seul. */
+  filingId: string;
 }
 
 export interface CaseSummary {
@@ -626,12 +650,17 @@ export interface EstimateCaseFeesRequest {
 }
 
 export interface EstimateCaseFeesResponse {
+  /** Frais d'étude du dossier, non remboursables. */
   caseFee?: Money | undefined;
   commissionSummary: string;
   /** Commission par étape atteinte, en points de base (vide si la règle n'est pas par étape). */
   stageRates: StageRate[];
   minimumAmountDue?: Money | undefined;
-  pricing?: FrozenPricing | undefined;
+  pricing?:
+    | FrozenPricing
+    | undefined;
+  /** Mention à montrer avec les frais : « Frais d'étude du dossier, non remboursables… ». */
+  caseFeeNotice: string;
 }
 
 export interface CaseInput {
@@ -686,6 +715,11 @@ export interface AddCaseDocumentRequest {
   caseId: string;
   fileId: string;
   label: string;
+  /**
+   * Créances que la pièce prouve (Claim.id du dossier) ; vide : toutes les créances du dossier.
+   * Une pièce déjà déposée est rattachée en plus à ces créances.
+   */
+  claimIds: string[];
 }
 
 export interface AddCaseDocumentResponse {
@@ -712,6 +746,104 @@ export interface PayCaseFeeRequest {
 
 export interface PayCaseFeeResponse {
   case?: RecoveryCase | undefined;
+}
+
+/** Dossier d'un dépôt groupé, avec ses frais. */
+export interface FilingCase {
+  caseId: string;
+  caseNumber: string;
+  /** Statut du dossier (RecoveryCase.status). */
+  status: string;
+  /** Nom affiché du débiteur principal. */
+  debtorName: string;
+  amountDue?:
+    | Money
+    | undefined;
+  /** Frais de dossier : estimés avant le mandat, figés à sa préparation (R-CO-02). */
+  caseFee?: Money | undefined;
+  commissionSummary: string;
+  /**
+   * Numéros des dossiers ouverts semblables hors du dépôt (R-SD-06), tant que le mandat n'est pas
+   * signé.
+   */
+  possibleDuplicates: string[];
+}
+
+/**
+ * Dépôt groupé : plusieurs dossiers (un par débiteur et par dette) envoyés ensemble, un mandat
+ * signé une seule fois, un seul débit du portefeuille prépayé pour la somme des frais.
+ */
+export interface CaseFiling {
+  id: string;
+  /** "DG-000012". */
+  number: string;
+  /** "form" (saisie groupée) ou "import" (confirmation d'un import tableur). */
+  source: string;
+  /**
+   * "draft" (mandat à préparer), "pending_signature", "awaiting_fee" (mandat signé), "submitted"
+   * (frais payés).
+   */
+  status: string;
+  creditor?: Party | undefined;
+  cases: FilingCase[];
+  /** Somme des frais des dossiers : estimée avant le mandat, figée ensuite. */
+  feeTotal?: Money | undefined;
+  feesFrozen: boolean;
+  /** Mandat groupé (modèle recovery_group_mandate), absent avant sa préparation. */
+  mandate?: Mandate | undefined;
+  paidAt: string;
+  /** Débit unique du portefeuille prépayé (transaction wallet), vide avant le paiement. */
+  walletTransactionId: string;
+  /** Import d'origine, vide pour une saisie groupée. */
+  importId: string;
+  createdAt: string;
+  updatedAt: string;
+  /** Mention à montrer avec les frais : « Frais d'étude du dossier, non remboursables… ». */
+  feeNotice: string;
+}
+
+export interface CreateCaseFilingRequest {
+  idempotencyKey: string;
+  /**
+   * 1 à 50 dossiers ; chaque créance cite au moins une pièce (ClaimInput.evidence_file_ids), une
+   * pièce ne sert qu'à un dossier du dépôt.
+   */
+  cases: CaseInput[];
+}
+
+export interface CreateCaseFilingResponse {
+  filing?: CaseFiling | undefined;
+  created: boolean;
+}
+
+export interface GetCaseFilingRequest {
+  filingId: string;
+}
+
+export interface GetCaseFilingResponse {
+  filing?: CaseFiling | undefined;
+}
+
+export interface PrepareFilingMandateRequest {
+  filingId: string;
+  /** Le créancier a confirmé les dossiers semblables signalés (R-SD-06). */
+  duplicatesAcknowledged: boolean;
+}
+
+export interface PrepareFilingMandateResponse {
+  filing?: CaseFiling | undefined;
+  documentId: string;
+  /** Demande de signature (document) : un seul code envoyé au créancier connecté. */
+  signatureRequestId: string;
+}
+
+export interface PayFilingFeeRequest {
+  filingId: string;
+  idempotencyKey: string;
+}
+
+export interface PayFilingFeeResponse {
+  filing?: CaseFiling | undefined;
 }
 
 export interface CaseFilter {
@@ -808,6 +940,8 @@ export interface CaseImport {
   /** Dossiers créés à la confirmation (brouillons). */
   caseIds: string[];
   createdAt: string;
+  /** Dépôts groupés créés à la confirmation (50 dossiers au plus chacun), dans l'ordre des lignes. */
+  filingIds: string[];
 }
 
 export interface CreateCaseImportRequest {
@@ -999,7 +1133,13 @@ export interface OpenDebtorAccessResponse {
    * adresse e-mail masquée, le code part par e-mail (ADR-061).
    */
   phoneMasked: string;
+  /**
+   * Fin de validité du lien : dossier clos, fin de la lecture seule. Dossier en cours : le lien vaut
+   * jusqu'à la clôture (link_valid_until_closure) et cette date vaut "9999-12-31T23:59:59.999Z".
+   */
   linkExpiresAt: string;
+  /** Lien valable tant que le dossier est ouvert (actif ou suspendu), sans date de fin (ADR-061 amendé). */
+  linkValidUntilClosure: boolean;
 }
 
 export interface SendDebtorAccessCodeRequest {
@@ -1465,7 +1605,7 @@ export interface SendDebtorMessageRequest {
   debtorId: string;
   /**
    * Modèle validé du recouvrement : "reminder" (relance), "payment_link" (lien de l'espace du
-   * débiteur, renouvelé), "plan_reminder" (prochaine échéance), "callback_missed" (rappel manqué).
+   * débiteur), "plan_reminder" (prochaine échéance), "callback_missed" (rappel manqué).
    */
   template: string;
   /** "whatsapp", "sms" ou "email" ; vide = canal par défaut du débiteur. */
@@ -1475,6 +1615,20 @@ export interface SendDebtorMessageRequest {
 export interface SendDebtorMessageResponse {
   /** Entrée "message_sent" du journal, avec son statut de remise. */
   entry?: JournalEntry | undefined;
+}
+
+export interface RenewDebtorLinkRequest {
+  caseId: string;
+  debtorId: string;
+  /** Raison du remplacement, écrite au journal (500 caractères au plus) ; facultative. */
+  reason: string;
+}
+
+export interface RenewDebtorLinkResponse {
+  debtorId: string;
+  renewedAt: string;
+  /** Un lien actif a été révoqué avec ses sessions. */
+  previousRevoked: boolean;
 }
 
 export interface ProposePaymentPlanRequest {
@@ -1496,6 +1650,30 @@ export interface ApprovePaymentPlanRequest {
 }
 
 export interface ApprovePaymentPlanResponse {
+  plan?: PaymentPlan | undefined;
+}
+
+export interface ReviewDebtorPaymentPlanRequest {
+  /** Proposition du débiteur (awaiting "agent"). */
+  planId: string;
+  /** "approve", "reject" (motif obligatoire) ou "counter_propose" (conditions obligatoires). */
+  decision: string;
+  /** Motif du refus (3 à 500 caractères), montré au débiteur dans son espace. */
+  reason: string;
+  /** Conditions de la contre-proposition. */
+  terms?:
+    | PlanTerms
+    | undefined;
+  /** Note du chargé (1 000 caractères au plus). */
+  note: string;
+  idempotencyKey: string;
+}
+
+export interface ReviewDebtorPaymentPlanResponse {
+  /**
+   * Proposition du débiteur validée ou refusée ; contre-proposition : le nouvel échéancier
+   * (counter_proposal_of = la proposition du débiteur).
+   */
   plan?: PaymentPlan | undefined;
 }
 
@@ -1880,7 +2058,12 @@ export interface PricingTarget {
 
 export interface PricingRule {
   id: string;
-  /** "case_fee", "recovery_commission" ou "study_fee". */
+  /**
+   * "case_fee" ou "recovery_commission". "study_fee" (forfait d'étude) est obsolète : les frais de
+   * dossier sont les frais d'étude, jamais remboursés ; une règle de cet objet ne se crée, ne se
+   * publie ni ne se simule plus (RECOVERY_VALIDATION_FAILED, RECOVERY_PRICING_RULE_INVALID), celles
+   * déjà enregistrées restent lisibles et sont ignorées.
+   */
   object: string;
   /**
    * "fixed", "percentage", "tiered" ou "by_stage". "tiered" : pour la commission, calcul progressif
@@ -1888,7 +2071,7 @@ export interface PricingRule {
    * encaissement est celle du cumul après lui moins celle du cumul avant lui) ; pour les frais de
    * dossier, montant fixe de la tranche où tombe le montant dû (ADR-062). Une règle "tiered" porte soit des taux (rate_bps), soit des montants (fixed_amount), le même
    * choix pour toutes ses tranches. Modes admis par objet : case_fee "fixed" ou "tiered" en
-   * montants ; study_fee "fixed" ; recovery_commission "fixed", "percentage", "tiered" en taux ou
+   * montants ; recovery_commission "fixed", "percentage", "tiered" en taux ou
    * "by_stage" (RECOVERY_PRICING_RULE_INVALID sinon).
    */
   mode: string;
@@ -1901,7 +2084,7 @@ export interface PricingRule {
   stageRates: StageRate[];
   /**
    * Bornes facultatives (absentes = sans borne). Commission : maximum par encaissement, minimum au
-   * cumul du dossier (complété sur les encaissements suivants). Frais et forfait : montant calculé.
+   * cumul du dossier (complété sur les encaissements suivants). Frais de dossier : montant calculé.
    */
   minimum?: Money | undefined;
   maximum?: Money | undefined;
@@ -2043,6 +2226,16 @@ export interface ContactWindow {
   days: number[];
 }
 
+/** Étape de la séquence de relance amiable : jour après l'entrée en relance (J0, J3…) et action. */
+export interface AmicableSequenceStep {
+  offsetDays: number;
+  /**
+   * "message" (part seul), "call", "letter_or_email" (e-mail seul si le débiteur en a un, sinon
+   * courrier du chargé), "visit".
+   */
+  action: string;
+}
+
 export interface ScoreWeights {
   debtAge: number;
   writtenAcknowledgment: number;
@@ -2065,7 +2258,15 @@ export interface RecoverySettings {
   creditorApprovalDays: number;
   disputeAnswerDays: number;
   prescriptionAlertDays: number;
-  contactWindow?: ContactWindow | undefined;
+  contactWindow?:
+    | ContactWindow
+    | undefined;
+  /**
+   * Obsolète, sans effet (ADR-061 amendé) : le lien du débiteur vaut jusqu'à la clôture du dossier.
+   * Gardé pour la compatibilité, toujours dans ses bornes (7 à 90).
+   *
+   * @deprecated
+   */
   debtorLinkDays: number;
   remittanceBusinessDays: number;
   closedCaseRetentionYears: number;
@@ -2078,7 +2279,20 @@ export interface RecoverySettings {
   debtorSessionMinutes: number;
   unrecoverableAfterMonths: number;
   updatedAt: string;
-  updatedBy?: Actor | undefined;
+  updatedBy?:
+    | Actor
+    | undefined;
+  /**
+   * Séquence de la relance amiable (message J0, appel J3, courrier ou e-mail J7, appel J14 par
+   * défaut) : 1 à 20 étapes, jours strictement croissants, dans la durée de la relance amiable
+   * (0 à amicable_duration_days - 1). Vide dans UpdateRecoverySettings : inchangée.
+   */
+  amicableSequence: AmicableSequenceStep[];
+  /**
+   * Rappel avant chaque échéance, en jours (0 à 15, 3 par défaut ; 0 : pas de rappel avant, seulement
+   * le jour même). Absent dans UpdateRecoverySettings : inchangé.
+   */
+  installmentReminderDaysBefore?: number | undefined;
 }
 
 export interface GetRecoverySettingsRequest {
@@ -2152,9 +2366,51 @@ export interface RecoveryCreditorServiceClient {
 
   prepareMandate(request: PrepareMandateRequest, metadata?: Metadata): Observable<PrepareMandateResponse>;
 
-  /** Débite les frais de dossier du portefeuille prépayé (R-SD-04) ; le dossier passe "under_review". */
+  /**
+   * Débite les frais de dossier du portefeuille prépayé (R-SD-04) ; le dossier passe "under_review".
+   * Les frais de dossier sont les frais d'étude du dossier : jamais remboursés, que le dossier soit
+   * accepté, refusé, classé faute de complément ou irrecouvrable (décision du 2026-11-25, confirmée le
+   * 2026-12-01). Un dossier d'un dépôt groupé se signe et se paie avec son dépôt (PrepareFilingMandate,
+   * PayFilingFee) : PrepareMandate et PayCaseFee le refusent (RECOVERY_INVALID_TRANSITION,
+   * details.filingId).
+   */
 
   payCaseFee(request: PayCaseFeeRequest, metadata?: Metadata): Observable<PayCaseFeeResponse>;
+
+  /**
+   * Dépôt groupé (ADR-060, complément du 2026-12-01) : jusqu'à 50 dossiers saisis en une fois, un
+   * par débiteur et par dette, chacun contrôlé comme CreateCase ; chaque créance cite au moins une
+   * pièce. Les dossiers sont créés en brouillon, reliés par le dépôt. Idempotent par clé.
+   */
+
+  createCaseFiling(request: CreateCaseFilingRequest, metadata?: Metadata): Observable<CreateCaseFilingResponse>;
+
+  /**
+   * Dépôt du créancier : ses dossiers, les frais de chacun (estimés avant le mandat, figés ensuite)
+   * et leur total.
+   */
+
+  getCaseFiling(request: GetCaseFilingRequest, metadata?: Metadata): Observable<GetCaseFilingResponse>;
+
+  /**
+   * Mandat groupé (document, modèle recovery_group_mandate) listant les dossiers du dépôt, chacun
+   * avec sa tarification figée ; un seul code de signature au créancier connecté. À la signature
+   * (document.signature.completed), tous les dossiers passent "awaiting_fee" et gardent chacun la
+   * référence du mandat signé.
+   */
+
+  prepareFilingMandate(
+    request: PrepareFilingMandateRequest,
+    metadata?: Metadata,
+  ): Observable<PrepareFilingMandateResponse>;
+
+  /**
+   * Un seul débit du portefeuille prépayé pour la somme des frais des dossiers du dépôt ; chaque
+   * dossier passe "under_review". Solde insuffisant : RECOVERY_INSUFFICIENT_FUNDS (details.missing).
+   * Les frais sont les frais d'étude des dossiers : jamais remboursés, même pour un dossier refusé.
+   */
+
+  payFilingFee(request: PayFilingFeeRequest, metadata?: Metadata): Observable<PayFilingFeeResponse>;
 
   listMyCases(request: ListMyCasesRequest, metadata?: Metadata): Observable<ListMyCasesResponse>;
 
@@ -2190,7 +2446,10 @@ export interface RecoveryCreditorServiceClient {
     metadata?: Metadata,
   ): Observable<UpdateCaseImportLineResponse>;
 
-  /** Crée les brouillons (un par débiteur) à partir des lignes valides. */
+  /**
+   * Crée les brouillons (un par débiteur) à partir des lignes valides, regroupés en dépôts de
+   * 50 dossiers au plus (filing_ids) : chaque dépôt se signe et se paie en une fois.
+   */
 
   confirmCaseImport(request: ConfirmCaseImportRequest, metadata?: Metadata): Observable<ConfirmCaseImportResponse>;
 
@@ -2280,12 +2539,63 @@ export interface RecoveryCreditorServiceController {
     metadata?: Metadata,
   ): Promise<PrepareMandateResponse> | Observable<PrepareMandateResponse> | PrepareMandateResponse;
 
-  /** Débite les frais de dossier du portefeuille prépayé (R-SD-04) ; le dossier passe "under_review". */
+  /**
+   * Débite les frais de dossier du portefeuille prépayé (R-SD-04) ; le dossier passe "under_review".
+   * Les frais de dossier sont les frais d'étude du dossier : jamais remboursés, que le dossier soit
+   * accepté, refusé, classé faute de complément ou irrecouvrable (décision du 2026-11-25, confirmée le
+   * 2026-12-01). Un dossier d'un dépôt groupé se signe et se paie avec son dépôt (PrepareFilingMandate,
+   * PayFilingFee) : PrepareMandate et PayCaseFee le refusent (RECOVERY_INVALID_TRANSITION,
+   * details.filingId).
+   */
 
   payCaseFee(
     request: PayCaseFeeRequest,
     metadata?: Metadata,
   ): Promise<PayCaseFeeResponse> | Observable<PayCaseFeeResponse> | PayCaseFeeResponse;
+
+  /**
+   * Dépôt groupé (ADR-060, complément du 2026-12-01) : jusqu'à 50 dossiers saisis en une fois, un
+   * par débiteur et par dette, chacun contrôlé comme CreateCase ; chaque créance cite au moins une
+   * pièce. Les dossiers sont créés en brouillon, reliés par le dépôt. Idempotent par clé.
+   */
+
+  createCaseFiling(
+    request: CreateCaseFilingRequest,
+    metadata?: Metadata,
+  ): Promise<CreateCaseFilingResponse> | Observable<CreateCaseFilingResponse> | CreateCaseFilingResponse;
+
+  /**
+   * Dépôt du créancier : ses dossiers, les frais de chacun (estimés avant le mandat, figés ensuite)
+   * et leur total.
+   */
+
+  getCaseFiling(
+    request: GetCaseFilingRequest,
+    metadata?: Metadata,
+  ): Promise<GetCaseFilingResponse> | Observable<GetCaseFilingResponse> | GetCaseFilingResponse;
+
+  /**
+   * Mandat groupé (document, modèle recovery_group_mandate) listant les dossiers du dépôt, chacun
+   * avec sa tarification figée ; un seul code de signature au créancier connecté. À la signature
+   * (document.signature.completed), tous les dossiers passent "awaiting_fee" et gardent chacun la
+   * référence du mandat signé.
+   */
+
+  prepareFilingMandate(
+    request: PrepareFilingMandateRequest,
+    metadata?: Metadata,
+  ): Promise<PrepareFilingMandateResponse> | Observable<PrepareFilingMandateResponse> | PrepareFilingMandateResponse;
+
+  /**
+   * Un seul débit du portefeuille prépayé pour la somme des frais des dossiers du dépôt ; chaque
+   * dossier passe "under_review". Solde insuffisant : RECOVERY_INSUFFICIENT_FUNDS (details.missing).
+   * Les frais sont les frais d'étude des dossiers : jamais remboursés, même pour un dossier refusé.
+   */
+
+  payFilingFee(
+    request: PayFilingFeeRequest,
+    metadata?: Metadata,
+  ): Promise<PayFilingFeeResponse> | Observable<PayFilingFeeResponse> | PayFilingFeeResponse;
 
   listMyCases(
     request: ListMyCasesRequest,
@@ -2336,7 +2646,10 @@ export interface RecoveryCreditorServiceController {
     metadata?: Metadata,
   ): Promise<UpdateCaseImportLineResponse> | Observable<UpdateCaseImportLineResponse> | UpdateCaseImportLineResponse;
 
-  /** Crée les brouillons (un par débiteur) à partir des lignes valides. */
+  /**
+   * Crée les brouillons (un par débiteur) à partir des lignes valides, regroupés en dépôts de
+   * 50 dossiers au plus (filing_ids) : chaque dépôt se signe et se paie en une fois.
+   */
 
   confirmCaseImport(
     request: ConfirmCaseImportRequest,
@@ -2411,6 +2724,10 @@ export function RecoveryCreditorServiceControllerMethods() {
       "addCaseDocument",
       "prepareMandate",
       "payCaseFee",
+      "createCaseFiling",
+      "getCaseFiling",
+      "prepareFilingMandate",
+      "payFilingFee",
       "listMyCases",
       "getMyCase",
       "listMyCaseJournal",
@@ -2491,8 +2808,9 @@ export interface RecoveryDebtorServiceClient {
   ): Observable<SimulateDebtorPaymentPlanResponse>;
 
   /**
-   * Proposition : dans le barème, acceptée aussitôt et envoyée à la signature (lien de signature de
-   * document) ; hors barème, transmise au chargé.
+   * Proposition : toujours validée par le chargé du dossier (awaiting "agent", « en attente de
+   * validation ») ; validée dans le barème, elle part à la signature (lien de signature de document) ;
+   * hors barème, au superviseur puis au créancier. Refus ou contre-proposition : message au débiteur.
    */
 
   proposeDebtorPaymentPlan(
@@ -2598,8 +2916,9 @@ export interface RecoveryDebtorServiceController {
     | SimulateDebtorPaymentPlanResponse;
 
   /**
-   * Proposition : dans le barème, acceptée aussitôt et envoyée à la signature (lien de signature de
-   * document) ; hors barème, transmise au chargé.
+   * Proposition : toujours validée par le chargé du dossier (awaiting "agent", « en attente de
+   * validation ») ; validée dans le barème, elle part à la signature (lien de signature de document) ;
+   * hors barème, au superviseur puis au créancier. Refus ou contre-proposition : message au débiteur.
    */
 
   proposeDebtorPaymentPlan(
@@ -2864,11 +3183,19 @@ export interface RecoveryAdminServiceClient {
   /**
    * Message au débiteur depuis un modèle validé (action rapide de la fiche, relance amiable,
    * UC-RC-18) : envoyé par notification au téléphone ou à l'e-mail du débiteur, dans les plages de
-   * contact (RECOVERY_CONTACT_OUTSIDE_HOURS sinon), écrit au journal avec son statut de remise. Un
-   * modèle qui porte le lien du débiteur le renouvelle (nouveau jeton, l'ancien révoqué, ADR-061).
+   * contact (RECOVERY_CONTACT_OUTSIDE_HOURS sinon), écrit au journal avec son statut de remise. Le
+   * lien du débiteur est le même dans tous les messages, jusqu'à la clôture (ADR-061 amendé).
    */
 
   sendDebtorMessage(request: SendDebtorMessageRequest, metadata?: Metadata): Observable<SendDebtorMessageResponse>;
+
+  /**
+   * Lien du débiteur remplacé à la demande du chargé (ADR-061 amendé) : l'ancien est révoqué avec
+   * ses sessions, le nouveau part avec le prochain message. Débiteur inconnu dans le dossier :
+   * RECOVERY_CASE_NOT_FOUND ; dossier ni actif ni suspendu : RECOVERY_INVALID_TRANSITION.
+   */
+
+  renewDebtorLink(request: RenewDebtorLinkRequest, metadata?: Metadata): Observable<RenewDebtorLinkResponse>;
 
   /**
    * Échéancier négocié par le chargé (ou renégociation, une seule) ; hors barème : superviseur puis
@@ -2878,6 +3205,18 @@ export interface RecoveryAdminServiceClient {
   proposePaymentPlan(request: ProposePaymentPlanRequest, metadata?: Metadata): Observable<ProposePaymentPlanResponse>;
 
   approvePaymentPlan(request: ApprovePaymentPlanRequest, metadata?: Metadata): Observable<ApprovePaymentPlanResponse>;
+
+  /**
+   * Proposition du débiteur examinée par le chargé du dossier (ou le superviseur, l'administrateur) :
+   * validée (dans le barème : signature du débiteur ; hors barème : superviseur puis créancier),
+   * refusée avec un motif, ou remplacée par une contre-proposition du chargé, qui suit le circuit
+   * d'une proposition du chargé. Refus et contre-proposition : message au débiteur avec son lien.
+   */
+
+  reviewDebtorPaymentPlan(
+    request: ReviewDebtorPaymentPlanRequest,
+    metadata?: Metadata,
+  ): Observable<ReviewDebtorPaymentPlanResponse>;
 
   /**
    * Remise pour paiement immédiat (R-PR-05) : dans le barème, proposée au débiteur ; au-delà,
@@ -3104,14 +3443,25 @@ export interface RecoveryAdminServiceController {
   /**
    * Message au débiteur depuis un modèle validé (action rapide de la fiche, relance amiable,
    * UC-RC-18) : envoyé par notification au téléphone ou à l'e-mail du débiteur, dans les plages de
-   * contact (RECOVERY_CONTACT_OUTSIDE_HOURS sinon), écrit au journal avec son statut de remise. Un
-   * modèle qui porte le lien du débiteur le renouvelle (nouveau jeton, l'ancien révoqué, ADR-061).
+   * contact (RECOVERY_CONTACT_OUTSIDE_HOURS sinon), écrit au journal avec son statut de remise. Le
+   * lien du débiteur est le même dans tous les messages, jusqu'à la clôture (ADR-061 amendé).
    */
 
   sendDebtorMessage(
     request: SendDebtorMessageRequest,
     metadata?: Metadata,
   ): Promise<SendDebtorMessageResponse> | Observable<SendDebtorMessageResponse> | SendDebtorMessageResponse;
+
+  /**
+   * Lien du débiteur remplacé à la demande du chargé (ADR-061 amendé) : l'ancien est révoqué avec
+   * ses sessions, le nouveau part avec le prochain message. Débiteur inconnu dans le dossier :
+   * RECOVERY_CASE_NOT_FOUND ; dossier ni actif ni suspendu : RECOVERY_INVALID_TRANSITION.
+   */
+
+  renewDebtorLink(
+    request: RenewDebtorLinkRequest,
+    metadata?: Metadata,
+  ): Promise<RenewDebtorLinkResponse> | Observable<RenewDebtorLinkResponse> | RenewDebtorLinkResponse;
 
   /**
    * Échéancier négocié par le chargé (ou renégociation, une seule) ; hors barème : superviseur puis
@@ -3127,6 +3477,21 @@ export interface RecoveryAdminServiceController {
     request: ApprovePaymentPlanRequest,
     metadata?: Metadata,
   ): Promise<ApprovePaymentPlanResponse> | Observable<ApprovePaymentPlanResponse> | ApprovePaymentPlanResponse;
+
+  /**
+   * Proposition du débiteur examinée par le chargé du dossier (ou le superviseur, l'administrateur) :
+   * validée (dans le barème : signature du débiteur ; hors barème : superviseur puis créancier),
+   * refusée avec un motif, ou remplacée par une contre-proposition du chargé, qui suit le circuit
+   * d'une proposition du chargé. Refus et contre-proposition : message au débiteur avec son lien.
+   */
+
+  reviewDebtorPaymentPlan(
+    request: ReviewDebtorPaymentPlanRequest,
+    metadata?: Metadata,
+  ):
+    | Promise<ReviewDebtorPaymentPlanResponse>
+    | Observable<ReviewDebtorPaymentPlanResponse>
+    | ReviewDebtorPaymentPlanResponse;
 
   /**
    * Remise pour paiement immédiat (R-PR-05) : dans le barème, proposée au débiteur ; au-delà,
@@ -3375,8 +3740,10 @@ export function RecoveryAdminServiceControllerMethods() {
       "recordPromise",
       "addInternalNote",
       "sendDebtorMessage",
+      "renewDebtorLink",
       "proposePaymentPlan",
       "approvePaymentPlan",
+      "reviewDebtorPaymentPlan",
       "proposeSettlement",
       "changeCaseStage",
       "issueFormalNotice",

@@ -8,7 +8,7 @@ import {
   asLegal,
   asSupervisor,
 } from '../../application/testing/amicable-scenarios';
-import { asCreditor, asService, rejection } from '../../application/testing/fakes';
+import { ADMIN_ID, asCreditor, asService, asStaff, rejection } from '../../application/testing/fakes';
 import { DEBTOR_SESSION_METADATA } from './debtor-session';
 import {
   RecoveryAdminGrpcController,
@@ -193,5 +193,150 @@ describe('procédure amiable : adaptateurs gRPC (lot R4)', () => {
         skipNote: 'Le débiteur vend ses biens',
       }),
     ]);
+  });
+
+  it('proposition du débiteur : « en attente de validation » dans son espace, contre-proposition du chargé', async () => {
+    const debtorId = world.deps.cases.cases.get(caseId)!.debtors[0]!.id;
+    const debtor = new RecoveryDebtorGrpcController(world.useCases);
+    const { token } = await new DebtorLinks(world.deps).issue({ caseId, debtorId });
+    const gateway = <T>(fn: () => Promise<T>) => asService('gateway', fn);
+    await expect(gateway(() => debtor.openDebtorAccess({ token }))).resolves.toMatchObject({
+      linkExpiresAt: '9999-12-31T23:59:59.999Z',
+      linkValidUntilClosure: true,
+    });
+    await gateway(() => debtor.sendDebtorAccessCode({ token }));
+    const { sessionToken } = await gateway(() =>
+      debtor.verifyDebtorAccessCode({ token, code: world.notifier.lastCode() }),
+    );
+    const metadata = new Metadata();
+    metadata.set(DEBTOR_SESSION_METADATA, sessionToken);
+    const { plan } = await gateway(() =>
+      debtor.proposeDebtorPaymentPlan(
+        { idempotencyKey: 'plan-grpc-debtor-1', terms: { ...TERMS, firstAmount: xof(75_000) }, message: '' },
+        metadata,
+      ),
+    );
+    expect(plan).toMatchObject({
+      status: 'proposed',
+      awaiting: 'agent',
+      counterProposalOf: '',
+      rejectionReason: '',
+      documentId: '',
+    });
+    const view = await gateway(() => debtor.getDebtorCase({}, metadata));
+    expect(view.case!.plan).toMatchObject({ id: plan!.id, status: 'proposed', awaiting: 'agent' });
+    expect(view.case!.settlementOffer).toBeUndefined();
+
+    const countered = await asAgent(world, () =>
+      admin.reviewDebtorPaymentPlan({
+        planId: plan!.id,
+        decision: 'counter_propose',
+        reason: '',
+        terms: TERMS,
+        note: '',
+        idempotencyKey: 'review-grpc-1',
+      }),
+    );
+    expect(countered.plan).toMatchObject({
+      status: 'proposed',
+      proposedBy: 'agent',
+      counterProposalOf: plan!.id,
+      awaiting: 'supervisor',
+      withinScale: false,
+    });
+    const after = await gateway(() => debtor.getDebtorCase({}, metadata));
+    expect(after.case!.plan).toMatchObject({ id: countered.plan!.id, counterProposalOf: plan!.id });
+
+    const renewal = await asAgent(world, () => admin.renewDebtorLink({ caseId, debtorId, reason: '' }));
+    expect(renewal).toEqual({
+      debtorId,
+      renewedAt: '2026-11-20T09:00:00.000Z',
+      previousRevoked: true,
+    });
+    expect((await rejection(gateway(() => debtor.getDebtorCase({}, metadata)))).code).toBe(
+      'RECOVERY_DEBTOR_SESSION_INVALID',
+    );
+  });
+
+  it('réglages : séquence de relance et rappel avant échéance au contrat ; absents, inchangés', async () => {
+    const asAdmin = <T>(fn: () => Promise<T>) => asStaff(ADMIN_ID, ['recovery_admin'], fn);
+    const { settings } = await asAdmin(() => admin.getRecoverySettings());
+    expect(settings).toMatchObject({
+      debtorLinkDays: 30,
+      installmentReminderDaysBefore: 3,
+      amicableSequence: [
+        { offsetDays: 0, action: 'message' },
+        { offsetDays: 3, action: 'call' },
+        { offsetDays: 7, action: 'letter_or_email' },
+        { offsetDays: 14, action: 'call' },
+      ],
+    });
+    const changed = await asAdmin(() =>
+      admin.updateRecoverySettings({
+        settings: {
+          ...settings!,
+          amicableSequence: [
+            { offsetDays: 0, action: 'message' },
+            { offsetDays: 4, action: 'visit' },
+          ],
+          installmentReminderDaysBefore: 0,
+        },
+      }),
+    );
+    expect(changed.settings).toMatchObject({
+      installmentReminderDaysBefore: 0,
+      amicableSequence: [
+        { offsetDays: 0, action: 'message' },
+        { offsetDays: 4, action: 'visit' },
+      ],
+    });
+    // Ancien back-office : ni séquence (liste vide) ni rappel (absent) : inchangés.
+    const { installmentReminderDaysBefore: _days, ...older } = changed.settings!;
+    const kept = await asAdmin(() =>
+      admin.updateRecoverySettings({ settings: { ...older, amicableSequence: [], feePaymentDays: 9 } }),
+    );
+    expect(kept.settings).toMatchObject({
+      feePaymentDays: 9,
+      installmentReminderDaysBefore: 0,
+      amicableSequence: [
+        { offsetDays: 0, action: 'message' },
+        { offsetDays: 4, action: 'visit' },
+      ],
+    });
+    expect(
+      await rejection(
+        asAdmin(() =>
+          admin.updateRecoverySettings({
+            settings: { ...older, amicableSequence: [{ offsetDays: 30, action: 'call' }] },
+          }),
+        ),
+      ),
+    ).toMatchObject({ code: 'RECOVERY_SETTING_OUT_OF_BOUNDS', details: { field: 'amicableSequence' } });
+  });
+
+  it('refus d’une proposition du débiteur : motif rendu par le contrat', async () => {
+    const debtorId = world.deps.cases.cases.get(caseId)!.debtors[0]!.id;
+    const proposed = await world.useCases.proposeDebtorPaymentPlan.execute({
+      caseId,
+      debtorId,
+      idempotencyKey: 'plan-grpc-debtor-2',
+      terms: { firstAmount: 75_000, firstDueDate: '2026-11-30', rhythm: 'monthly', installmentsCount: 5 },
+      message: '',
+    });
+    const { plan } = await asAgent(world, () =>
+      admin.reviewDebtorPaymentPlan({
+        planId: proposed.id,
+        decision: 'reject',
+        reason: 'Échéances trop faibles',
+        terms: undefined,
+        note: '',
+        idempotencyKey: 'review-grpc-2',
+      }),
+    );
+    expect(plan).toMatchObject({
+      status: 'rejected',
+      awaiting: '',
+      rejectionReason: 'Échéances trop faibles',
+    });
   });
 });

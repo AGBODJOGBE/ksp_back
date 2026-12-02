@@ -149,6 +149,7 @@ export const configSchema = z
     ),
     RATE_LIMIT_RECOVERY_DEBTOR_UPLOAD_PER_MINUTE: perMinute(DEFAULT_RATE_LIMITS.recovery_debtor_upload.limit),
     RATE_LIMIT_RECOVERY_IMPORT_PER_MINUTE: perMinute(DEFAULT_RATE_LIMITS.recovery_import.limit),
+    RATE_LIMIT_RECOVERY_FILING_PER_MINUTE: perMinute(DEFAULT_RATE_LIMITS.recovery_filing.limit),
     // Fiche client
     /**
      * Délai accordé à chaque bloc d'activité de la fiche client, tous ses appels compris. Passé ce
@@ -299,6 +300,10 @@ export function rateLimitsFrom(config: GatewayConfig): RateLimitTable {
     recovery_import: {
       ...DEFAULT_RATE_LIMITS.recovery_import,
       limit: config.RATE_LIMIT_RECOVERY_IMPORT_PER_MINUTE,
+    },
+    recovery_filing: {
+      ...DEFAULT_RATE_LIMITS.recovery_filing,
+      limit: config.RATE_LIMIT_RECOVERY_FILING_PER_MINUTE,
     },
   };
 }

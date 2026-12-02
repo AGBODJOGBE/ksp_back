@@ -7,7 +7,7 @@ import { BACKOFFICE_MFA_SECONDS, CASE_READERS, requireStaff, type Staff } from '
 import { RecoveryErrors, unwrap } from '../shared/errors';
 import { CASE_SUPERVISORS, requireCaseInScope, staffScope } from './case-access';
 import { CaseErrors } from './case-errors';
-import { type FeeDeps, settleRejectedFee } from './case-fees';
+import { type FeeDeps } from './case-fees';
 import { UUID } from './case-input';
 import {
   agentActor,
@@ -228,9 +228,9 @@ export class ListCaseJournalUseCase {
 
 /**
  * Refus d'un dossier (4.4) : irrecevable par le superviseur, ou classé faute de complément par la
- * tâche des échéances (`incomplete`). L'état, le journal et `recovery.case.rejected` (montant net
- * remboursé : frais moins forfait d'étude) sont écrits ensemble ; viennent ensuite le remboursement
- * du débit entier et le débit du forfait d'étude, repris par la tâche s'ils n'aboutissent pas.
+ * tâche des échéances (`incomplete`). L'état, le journal et `recovery.case.rejected` sont écrits
+ * ensemble. Les frais de dossier sont les frais d'étude du dossier : jamais remboursés (décision du
+ * 2026-11-25, confirmée le 2026-12-01) ; `refundedAmount` de l'événement vaut toujours 0 (obsolète).
  */
 export async function rejectCase(
   deps: FeeDeps,
@@ -253,7 +253,6 @@ export async function rejectCase(
     infoRequestedAt: null,
     assessmentKey: input.assessmentKey ?? record.assessmentKey,
   };
-  const refunded = next.fee.paidAt ? Math.max(0, next.fee.amount - next.fee.studyFee) : 0;
   const changes = noChanges();
   changes.evidence.push(
     evidenceEntry(deps.ids, next, now, input.actor, {
@@ -272,7 +271,7 @@ export async function rejectCase(
       caseNumber: next.number,
       creditor: next.creditor,
       reason: input.reason,
-      refundedAmount: { amount: refunded, currency: 'XOF' },
+      refundedAmount: { amount: 0, currency: 'XOF' },
       rejectedAt: now.toISOString(),
     },
   });
@@ -283,19 +282,18 @@ export async function rejectCase(
       entityType: 'recovery_case',
       entityId: next.id,
       at: now,
-      details: { reason: input.reason, refunded },
+      details: { reason: input.reason },
     });
   }
-  const saved = await persist(deps.cases, next, changes, { now });
-  return (await settleRejectedFee(deps, saved)).record;
+  return persist(deps.cases, next, changes, { now });
 }
 
 /**
  * Recevabilité (AssessCase, UC-RC-14) par un superviseur : recevable (le dossier devient actif à
  * l'étape de notification, score R-SD-07, chargé affecté s'il est désigné, `recovery.case.accepted` ;
  * rien n'est envoyé au débiteur ici), complément demandé (motif écrit, délai réglable,
- * `recovery.case.info_requested`), ou irrecevable (motif écrit, frais remboursés moins le forfait
- * d'étude). Rejouée avec la même clé, elle rend le dossier sans rien refaire.
+ * `recovery.case.info_requested`), ou irrecevable (motif écrit ; les frais d'étude du dossier restent
+ * acquis, jamais remboursés). Rejouée avec la même clé, elle rend le dossier sans rien refaire.
  */
 export class AssessCaseUseCase {
   constructor(private readonly deps: AdminCaseDeps) {}

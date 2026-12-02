@@ -3,6 +3,7 @@ import { isWholeAmount } from '../domain/money';
 import {
   approveRule,
   archiveRule,
+  CASE_FEE_NOTICE,
   caseFee,
   commission,
   type Offer,
@@ -11,9 +12,10 @@ import {
   type PricingObject,
   type PricingRule,
   type PricingTier,
+  OBSOLETE_OBJECTS,
   publishRule,
   resolveRule,
-  studyFee,
+  STUDY_FEE_OBSOLETE,
 } from '../domain/pricing';
 import {
   type AuditLog,
@@ -44,7 +46,9 @@ export interface PricingDeps {
   ids: IdGenerator;
 }
 
+/** Objets lisibles (filtre des listes) ; `study_fee` est obsolète : plus aucune règle ne s'en crée. */
 const OBJECTS: readonly PricingObject[] = ['case_fee', 'recovery_commission', 'study_fee'];
+
 const OFFERS: readonly Offer[] = ['b2b', 'b2c', 'rent', 'any'];
 const MODES: readonly PricingMode['kind'][] = ['fixed', 'percentage', 'tiered', 'by_stage'];
 const STAGE_GROUPS: readonly StageGroup[] = ['amicable', 'formal_notice', 'litigation'];
@@ -76,6 +80,19 @@ function oneOf<T extends string>(field: string, value: string, allowed: readonly
     throw RecoveryErrors.invalid(field, `Valeur attendue : ${allowed.join(', ')}.`);
   }
   return value as T;
+}
+
+/** Objet d'une nouvelle règle ou d'une simulation : jamais le forfait d'étude, supprimé. */
+function activeObject(field: string, value: string): PricingObject {
+  const object = oneOf(field, value, OBJECTS);
+  if (OBSOLETE_OBJECTS.has(object)) {
+    throw RecoveryErrors.invalid(
+      field,
+      'Le forfait d’étude n’existe plus : les frais de dossier sont les frais d’étude du dossier, jamais ' +
+        'remboursés. Réglez les frais de dossier (case_fee).',
+    );
+  }
+  return object;
 }
 
 function optionalAmount(field: string, value: number | null): number | null {
@@ -136,7 +153,7 @@ function draftFrom(
   if (label.length < 1 || label.length > 120) {
     throw RecoveryErrors.invalid('label', 'Libellé de 1 à 120 caractères.');
   }
-  const object = oneOf('object', input.object, OBJECTS);
+  const object = activeObject('object', input.object);
   const offer = oneOf('target.offer', input.offer || 'any', OFFERS);
   let creditorType: 'user' | 'organization' | null = null;
   if (input.creditor) {
@@ -442,15 +459,6 @@ export function priceWithRule(rule: PricingRule, base: number, group: StageGroup
       lines: [{ label: 'Frais de dossier', base, rateBps: null, amount: priced.amount }],
     };
   }
-  if (rule.object === 'study_fee') {
-    const amount = studyFee(rule, base);
-    return {
-      amount,
-      boundApplied: null,
-      rule,
-      lines: [{ label: 'Forfait d’étude', base, rateBps: null, amount }],
-    };
-  }
   const result = commission(rule, {
     base,
     collectedBefore: 0,
@@ -507,9 +515,12 @@ export class SimulatePricingUseCase {
     }
     const group = stageFrom(input.stage);
     if (input.ruleId) {
-      return priceWithRule((await requireRule(this.deps.rules, input.ruleId)).rule, input.baseAmount, group);
+      const { rule } = await requireRule(this.deps.rules, input.ruleId);
+      if (OBSOLETE_OBJECTS.has(rule.object))
+        throw RecoveryErrors.invalid('ruleId', `Règle ${STUDY_FEE_OBSOLETE}.`);
+      return priceWithRule(rule, input.baseAmount, group);
     }
-    const object = oneOf('object', input.object, OBJECTS);
+    const object = activeObject('object', input.object);
     const offer = oneOf('target.offer', input.offer, ['b2b', 'b2c', 'rent'] as const);
     const rules = (await this.deps.rules.listByObject(object)).map((stored) => stored.rule);
     const rule = resolveRule(
@@ -563,6 +574,8 @@ export function describeCommission(rule: PricingRule): string {
 
 export interface CaseFeesEstimate {
   caseFee: number;
+  /** « Frais d'étude du dossier, non remboursables… » (décision du 2026-11-25). */
+  caseFeeNotice: string;
   minimumAmountDue: number;
   feeRule: PricingRule;
   commissionRule: PricingRule;
@@ -603,6 +616,7 @@ export class EstimateCaseFeesUseCase {
     const commissionRule = await resolve('recovery_commission');
     return {
       caseFee: caseFee(feeRule, input.amountDue).amount,
+      caseFeeNotice: CASE_FEE_NOTICE,
       minimumAmountDue: settings.minimumCaseAmount,
       feeRule,
       commissionRule,

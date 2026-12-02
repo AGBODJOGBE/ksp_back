@@ -406,17 +406,9 @@ export const WHATSAPP_EVENT_TEMPLATES: Readonly<Record<string, WhatsAppTemplateS
     'due_on',
     'link',
   ]),
-  // Deux modèles : sans ou avec un remboursement des frais de dossier.
-  'recovery.case_rejected.customer': {
-    name: (v) => (v['refunded'] ? 'ksp_recovery_case_rejected_refund' : 'ksp_recovery_case_rejected'),
-    parameters: (v) => [
-      name(v),
-      v['case_number'] ?? '',
-      v['reason'] ?? '',
-      ...(v['refunded'] ? [v['refunded']] : []),
-      v['link'] ?? '',
-    ],
-  },
+  // Frais de dossier = frais d'étude, jamais remboursés (2026-12-01) : un seul modèle, le modèle
+  // « avec remboursement » (ksp_recovery_case_rejected_refund) n'est plus envoyé.
+  'recovery.case_rejected.customer': spec('ksp_recovery_case_rejected', ['case_number', 'reason', 'link']),
   'recovery.decision_requested.customer': spec('ksp_recovery_decision_requested', [
     'case_number',
     'decision',
@@ -499,11 +491,11 @@ export const WHATSAPP_EVENT_TEMPLATES: Readonly<Record<string, WhatsAppTemplateS
   'recovery.case_assigned.partner': spec('ksp_recovery_case_assigned_partner', ['case_number', 'link']),
   // Messages directs au débiteur (ADR-061) : le lien porte un jeton personnel (modèles secrets). Le
   // code d'accès part par le modèle d'authentification (meta-whatsapp.provider.ts).
+  // Lien valable jusqu'à la clôture (ADR-061 amendé) : plus de date de fin dans le texte approuvé.
   'recovery.debtor_mandate_notice': spec('ksp_recovery_debtor_mandate_notice', [
     'creditor_name',
     'amount_due',
     'case_number',
-    'link_expires_on',
     'link',
   ]),
   'recovery.debtor_reminder': spec('ksp_recovery_debtor_reminder', [
@@ -523,7 +515,27 @@ export const WHATSAPP_EVENT_TEMPLATES: Readonly<Record<string, WhatsAppTemplateS
     'amount',
     'case_number',
     'creditor_name',
-    'expires_on',
+    'link',
+  ]),
+  'recovery.debtor_installment_missed': spec('ksp_recovery_debtor_installment_missed', [
+    'amount',
+    'due_on',
+    'case_number',
+    'creditor_name',
+    'link',
+    'missed_limit',
+  ]),
+  'recovery.debtor_plan_rejected': spec('ksp_recovery_debtor_plan_rejected', [
+    'case_number',
+    'creditor_name',
+    'link',
+  ]),
+  'recovery.debtor_plan_counter_proposed': spec('ksp_recovery_debtor_plan_counter_proposed', [
+    'case_number',
+    'creditor_name',
+    'total',
+    'installments',
+    'first_due_on',
     'link',
   ]),
   'recovery.debtor_plan_confirmed': spec('ksp_recovery_debtor_plan_confirmed', [

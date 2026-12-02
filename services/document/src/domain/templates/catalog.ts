@@ -3,7 +3,9 @@ import { genericV1 } from './generic.v1';
 import { recoveryEvidenceLogV1 } from './recovery-evidence-log.v1';
 import { recoveryFeeQuoteV1 } from './recovery-fee-quote.v1';
 import { recoveryFormalNoticeV1 } from './recovery-formal-notice.v1';
+import { recoveryGroupMandateV1 } from './recovery-group-mandate.v1';
 import { recoveryMandateV1 } from './recovery-mandate.v1';
+import { recoveryMandateV2 } from './recovery-mandate.v2';
 import { recoveryReceiptV1 } from './recovery-receipt.v1';
 import { recoverySettlementAgreementV1 } from './recovery-settlement-agreement.v1';
 import { recoverySettlementCertificateV1 } from './recovery-settlement-certificate.v1';
@@ -79,6 +81,9 @@ const CATALOG: readonly CatalogEntry[] = [
   entry(recoveryEvidenceLogV1),
   entry(recoveryStatementV1),
   entry(recoveryReceiptV1),
+  // Frais de dossier = frais d'étude, non remboursables (2026-12-01) ; mandat groupé d'un dépôt.
+  entry(recoveryMandateV2),
+  entry(recoveryGroupMandateV1),
   entry(genericV1),
 ];
 

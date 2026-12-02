@@ -1,7 +1,9 @@
 import { type recoveryV1 } from '@ksp/contracts';
-import { type FullSettings, type StoredPricingRule, type StoredSettings } from '../../application/ports';
+import { type StoredPricingRule, type StoredSettings } from '../../application/ports';
 import { type PricingResult, type PricingRuleInput } from '../../application/pricing.use-cases';
+import { type SettingsUpdate } from '../../application/settings.use-cases';
 import { type PlanScale } from '../../domain/payment-plan';
+import { type AmicableAction } from '../../domain/progression';
 import { RecoveryErrors } from '../../application/shared/errors';
 
 /**
@@ -172,11 +174,19 @@ export function presentSettings(stored: StoredSettings): recoveryV1.RecoverySett
     unrecoverableAfterMonths: s.unrecoverableAfterMonths,
     updatedAt: iso(stored.updatedAt),
     updatedBy: ACTOR_STAFF(stored.updatedBy),
+    amicableSequence: s.amicableSequence.map((step) => ({
+      offsetDays: step.offsetDays,
+      action: step.action,
+    })),
+    installmentReminderDaysBefore: s.installmentReminderDaysBefore,
   };
 }
 
-/** Réglages envoyés par le back-office : tous obligatoires (UpdateRecoverySettings). */
-export function settingsOf(input: recoveryV1.RecoverySettings | undefined): FullSettings {
+/**
+ * Réglages envoyés par le back-office (UpdateRecoverySettings) : tous obligatoires, sauf ceux ajoutés
+ * après coup au contrat (séquence de relance amiable vide, rappel avant échéance absent : inchangés).
+ */
+export function settingsOf(input: recoveryV1.RecoverySettings | undefined): SettingsUpdate {
   if (!input) throw RecoveryErrors.invalid('settings', 'Réglages obligatoires.');
   if (!input.contactWindow) throw RecoveryErrors.invalid('contactWindow', 'Plage de contact obligatoire.');
   if (!input.scoreWeights) throw RecoveryErrors.invalid('scoreWeights', 'Poids du score obligatoires.');
@@ -211,5 +221,16 @@ export function settingsOf(input: recoveryV1.RecoverySettings | undefined): Full
       rent: scaleOf('defaultRentScale', input.defaultRentScale),
     },
     scoreWeights: { ...input.scoreWeights },
+    ...(input.amicableSequence.length > 0
+      ? {
+          amicableSequence: input.amicableSequence.map((step) => ({
+            offsetDays: step.offsetDays,
+            action: step.action as AmicableAction,
+          })),
+        }
+      : {}),
+    ...(input.installmentReminderDaysBefore !== undefined
+      ? { installmentReminderDaysBefore: input.installmentReminderDaysBefore }
+      : {}),
   };
 }

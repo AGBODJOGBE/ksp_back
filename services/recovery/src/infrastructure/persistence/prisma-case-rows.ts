@@ -85,6 +85,7 @@ export function caseColumns(record: RecoveryCaseRecord) {
     nature: record.nature,
     source: record.source,
     importId: record.importId,
+    filingId: record.filingId,
     communeKey: record.communeKey,
     relationshipToPreserve: record.preserveRelationship,
     preferences: jsonOrNull(record.planScale ? { planScale: record.planScale } : null),
@@ -114,7 +115,9 @@ export function caseColumns(record: RecoveryCaseRecord) {
     caseFee: record.fee.amount,
     studyFee: record.fee.studyFee,
     caseFeePaidAt: record.fee.paidAt,
-    caseFeeDebitReference: record.fee.debitTransactionId,
+    // Dossier d'un dépôt groupé : débit unique du dépôt, partagé par ses dossiers (colonne non unique).
+    caseFeeDebitReference: record.filingId ? null : record.fee.debitTransactionId,
+    filingDebitReference: record.filingId ? record.fee.debitTransactionId : null,
     feeDebitAttemptedAt: record.fee.debitAttemptedAt,
     feeRefundTransactionId: record.fee.refundTransactionId,
     feeRefundedAt: record.fee.refundedAt,
@@ -201,6 +204,7 @@ export async function insertContent(
         dueDate: toDateColumn(claim.dueDate)!,
         description: claim.description,
         paidBefore: claim.paidBefore,
+        evidenceFileIds: claim.evidenceFileIds,
       })),
     });
   }
@@ -228,6 +232,16 @@ export async function replaceContent(
   await tx.claim.deleteMany({ where: { caseId: record.id } });
   await tx.priorEffort.deleteMany({ where: { caseId: record.id } });
   await insertContent(tx, record, personal);
+}
+
+/** Pièces qui prouvent chaque créance, sans réécrire le reste du contenu (pièce ajoutée). */
+export async function updateClaimEvidence(tx: Tx, record: RecoveryCaseRecord): Promise<void> {
+  for (const claim of record.claims) {
+    await tx.claim.updateMany({
+      where: { id: claim.id, caseId: record.id },
+      data: { evidenceFileIds: claim.evidenceFileIds },
+    });
+  }
 }
 
 /** Pièces pas encore enregistrées (une pièce ne se retire pas). */
@@ -383,6 +397,7 @@ export function caseOf(row: CaseRow, personal: PersonalData): RecoveryCaseRecord
     createdBy: row.createdByUserId,
     source: row.source as RecoveryCaseRecord['source'],
     importId: row.importId,
+    filingId: row.filingId,
     communeKey: row.communeKey,
     preserveRelationship: row.relationshipToPreserve,
     planScale,
@@ -417,7 +432,7 @@ export function caseOf(row: CaseRow, personal: PersonalData): RecoveryCaseRecord
       studyFee: row.studyFee,
       debitAttemptedAt: row.feeDebitAttemptedAt,
       paidAt: row.caseFeePaidAt,
-      debitTransactionId: row.caseFeeDebitReference,
+      debitTransactionId: row.caseFeeDebitReference ?? row.filingDebitReference,
       refundTransactionId: row.feeRefundTransactionId,
       refundedAt: row.feeRefundedAt,
       studyFeeTransactionId: row.studyFeeTransactionId,
@@ -446,6 +461,7 @@ export function caseOf(row: CaseRow, personal: PersonalData): RecoveryCaseRecord
       dueDate: fromDateColumn(claim.dueDate)!,
       description: claim.description,
       paidBefore: claim.paidBefore,
+      evidenceFileIds: claim.evidenceFileIds,
     })),
     priorEffort: {
       remindersCount: effort?.remindersCount ?? 0,

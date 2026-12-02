@@ -44,6 +44,21 @@ describe('échéanciers (UC-RC-12, 17 ; R-EC-01 à 03)', () => {
       message: 'Je peux payer chaque mois',
     });
 
+  /** Proposition du débiteur validée par le chargé du dossier (ReviewDebtorPaymentPlan). */
+  const agentApproves = (plan: PlanRecord) =>
+    asAgent(world, () =>
+      world.useCases.reviewDebtorPaymentPlan.execute({
+        planId: plan.id,
+        decision: 'approve',
+        reason: '',
+        terms: null,
+        note: '',
+        idempotencyKey: `review-${plan.id}`,
+      }),
+    );
+  const approvedProposal = async (terms = IN_SCALE, key = 'plan-key-0001') =>
+    agentApproves(await debtorProposes(terms, key));
+
   const sign = (plan: PlanRecord, eventId = nextEventId()) =>
     world.useCases.recordPlanSignature.execute({
       eventId,
@@ -88,15 +103,28 @@ describe('échéanciers (UC-RC-12, 17 ; R-EC-01 à 03)', () => {
         note: '',
       }),
     );
-    const plan = await debtorProposes();
-    expect(plan).toMatchObject({
+    const proposed = await debtorProposes();
+    // Dans le barème, la proposition du débiteur attend le chargé : rien ne part à la signature.
+    expect(proposed).toMatchObject({
       status: 'proposed',
       withinScale: true,
       total: 750_000,
       proposedBy: { type: 'debtor', id: debtorId },
-      signatureRound: 1,
+      awaitingAgent: true,
+      documentId: null,
+      signatureRound: 0,
       note: 'Je peux payer chaque mois',
     });
+    expect(world.documents.generated.size).toBe(1);
+    expect(await asAgent(world, () => world.useCases.getMyWorkQueue.execute({ day: '' }))).toEqual([
+      expect.objectContaining({
+        kind: 'plan_to_validate',
+        note: 'Proposition d’échéancier du débiteur à valider : « Je peux payer chaque mois »',
+      }),
+    ]);
+    const plan = await agentApproves(proposed);
+    expect(plan).toMatchObject({ status: 'proposed', awaitingAgent: false, signatureRound: 1 });
+    expect(await asAgent(world, () => world.useCases.getMyWorkQueue.execute({ day: '' }))).toEqual([]);
     const generated = world.documents.generated.get(`recovery:plan:${plan.id}:1`)!;
     expect(generated.id).toBe(plan.documentId);
     expect(generated.variables).toMatchObject({
@@ -110,7 +138,7 @@ describe('échéanciers (UC-RC-12, 17 ; R-EC-01 à 03)', () => {
     expect(world.documents.signatures.get(`recovery:plan-signature:${plan.documentId}`)).toMatchObject({
       documentId: plan.documentId,
     });
-    expect(await debtorProposes()).toEqual(plan);
+    expect(await debtorProposes()).toMatchObject({ id: plan.id, documentId: plan.documentId });
     expect(world.documents.generated.size).toBe(2);
 
     at(world, '2026-11-21T10:00:00.000Z');
@@ -170,15 +198,32 @@ describe('échéanciers (UC-RC-12, 17 ; R-EC-01 à 03)', () => {
   });
 
   it('hors barème : chargé puis superviseur, puis le créancier en 3 jours ; accordé, le protocole part', async () => {
-    const plan = await debtorProposes(OFF_SCALE);
-    expect(plan).toMatchObject({
+    const proposed = await debtorProposes(OFF_SCALE);
+    expect(proposed).toMatchObject({
       status: 'proposed',
       withinScale: false,
       violations: ['first_payment'],
       documentId: null,
+      awaitingAgent: true,
     });
+    // D'abord le chargé du dossier : le superviseur ne la voit pas encore, et ne peut pas la valider.
+    expect(await asSupervisor(world, () => world.useCases.getMyWorkQueue.execute({ day: '' }))).toEqual([]);
+    expect(
+      await rejection(
+        asSupervisor(world, () =>
+          world.useCases.approvePaymentPlan.execute({ planId: proposed.id, decision: 'approve', note: '' }),
+        ),
+      ),
+    ).toMatchObject({ code: 'RECOVERY_INVALID_TRANSITION' });
+    const plan = await agentApproves(proposed);
+    expect(plan).toMatchObject({ status: 'proposed', awaitingAgent: false, documentId: null });
     const queue = await asSupervisor(world, () => world.useCases.getMyWorkQueue.execute({ day: '' }));
-    expect(queue.map((item) => item.kind)).toEqual(['plan_to_validate']);
+    expect(queue.map((item) => [item.kind, item.note])).toEqual([
+      [
+        'plan_to_validate',
+        'Échéancier hors barème à valider par le superviseur : « Je peux payer chaque mois »',
+      ],
+    ]);
     expect(
       (
         await rejection(
@@ -256,7 +301,7 @@ describe('échéanciers (UC-RC-12, 17 ; R-EC-01 à 03)', () => {
   });
 
   it('refusé par le créancier, l’échéancier est clos ; un créancier sans échéancier refuse la proposition', async () => {
-    const plan = await debtorProposes(OFF_SCALE);
+    const plan = await approvedProposal(OFF_SCALE);
     await asSupervisor(world, () =>
       world.useCases.approvePaymentPlan.execute({ planId: plan.id, decision: 'approve', note: '' }),
     );
@@ -297,7 +342,7 @@ describe('échéanciers (UC-RC-12, 17 ; R-EC-01 à 03)', () => {
   });
 
   it('une seule renégociation : l’échéancier signé est remplacé, une troisième est refusée', async () => {
-    const first = await debtorProposes();
+    const first = await approvedProposal();
     await sign(first);
     const second = await asAgent(world, () =>
       world.useCases.proposePaymentPlan.execute({
@@ -325,7 +370,7 @@ describe('échéanciers (UC-RC-12, 17 ; R-EC-01 à 03)', () => {
   });
 
   it('nouveau lien de signature : pas avant 2 minutes, l’ancien protocole annulé', async () => {
-    const plan = await debtorProposes();
+    const plan = await approvedProposal();
     expect(
       await rejection(
         world.useCases.resendDebtorPlanSignature.execute({ caseId, debtorId, planId: plan.id }),
@@ -355,15 +400,15 @@ describe('échéanciers (UC-RC-12, 17 ; R-EC-01 à 03)', () => {
       evidenceFileIds: [FILE_3],
       debtors: [{ ...caseInput().debtors[0]!, phones: [], emails: ['achats@exemple.bj'] }],
     });
-    const refused = await rejection(
-      world.useCases.proposeDebtorPaymentPlan.execute({
-        caseId: record.id,
-        debtorId: record.debtors[0]!.id,
-        idempotencyKey: 'plan-key-0003',
-        terms: { ...IN_SCALE, firstAmount: 90_000 },
-        message: '',
-      }),
-    );
+    // La proposition attend le chargé ; c'est sa validation qui ne peut pas partir à la signature.
+    const proposed = await world.useCases.proposeDebtorPaymentPlan.execute({
+      caseId: record.id,
+      debtorId: record.debtors[0]!.id,
+      idempotencyKey: 'plan-key-0003',
+      terms: { ...IN_SCALE, firstAmount: 90_000 },
+      message: '',
+    });
+    const refused = await rejection(agentApproves(proposed));
     expect(refused).toMatchObject({ code: 'RECOVERY_INVALID_TRANSITION' });
   });
 });

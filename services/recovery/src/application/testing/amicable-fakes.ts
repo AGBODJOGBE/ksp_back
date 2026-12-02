@@ -11,6 +11,7 @@ import {
   type DecisionRecord,
   type DocumentCancellation,
   type PlanRecord,
+  planToValidateNote,
   type PromiseRecord,
   type RowWrite,
   type SettlementRecord,
@@ -308,16 +309,25 @@ export class MemoryAmicableStore implements AmicableStore {
           });
         }
       }
-      if (
-        plan.status === 'proposed' &&
+      // Propositions du débiteur : au chargé du dossier (au superviseur aussi, sur un dossier sans
+      // chargé) ; hors barème à valider : aux superviseurs, sur tous les dossiers.
+      const forAgent =
+        plan.awaitingAgent &&
+        (mine(plan.caseId) ||
+          (scope.plansToValidate &&
+            this.inScope(plan.caseId, null) &&
+            this.cases.cases.get(plan.caseId)?.assignedAgentId === null));
+      const forSupervisor =
+        !plan.awaitingAgent &&
         plan.documentId === null &&
-        this.inScope(plan.caseId, scope.plansToValidate ? null : scope.agentId)
-      ) {
+        scope.plansToValidate &&
+        this.inScope(plan.caseId, null);
+      if (plan.status === 'proposed' && (forAgent || forSupervisor)) {
         rows.push({
           kind: 'plan_to_validate',
           caseId: plan.caseId,
           dueAt: plan.createdAt,
-          note: plan.note ?? '',
+          note: planToValidateNote(plan.awaitingAgent, plan.note),
         });
       }
     }
@@ -434,6 +444,10 @@ export class CaseBackedDebtorReader extends MemoryDebtorCaseReader {
       .map((contact) => ({
         channel: contact.channel,
         valueEnc: this.personal.encrypt(contact.value, DEBTOR_CONTACT_CONTEXT),
+        index:
+          contact.channel === 'phone'
+            ? this.personal.phoneIndex(contact.value)
+            : this.personal.emailIndex(contact.value),
       }));
   }
 }

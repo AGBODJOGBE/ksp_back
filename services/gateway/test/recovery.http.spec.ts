@@ -101,6 +101,144 @@ describe('gateway → recovery', () => {
     expect(recovery.stub.calls).toHaveLength(1);
   });
 
+  describe('dépôt groupé (ADR-060, complément du 2026-12-01)', () => {
+    const FILE = '0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d7009';
+    const caseInput = (reference: string) => ({
+      kind: 'b2b',
+      nature: 'unpaid_invoice',
+      debtors: [
+        {
+          kind: 'company',
+          role: 'main',
+          legalName: 'SARL Exemple',
+          phones: ['+2290197000045'],
+          emails: [],
+        },
+        {
+          kind: 'person',
+          role: 'guarantor',
+          firstNames: 'Koffi',
+          lastName: 'Dossou',
+          phones: ['+2290196000301'],
+          emails: [],
+        },
+      ],
+      claims: [
+        {
+          reference,
+          amount: { amount: 850000, currency: 'XOF' },
+          dueDate: '2026-08-31',
+          evidenceFileIds: [FILE],
+        },
+      ],
+      priorEffort: { remindersCount: 0, channels: [], debtAcknowledged: false, preserveRelationship: false },
+      evidenceFileIds: [FILE],
+    });
+
+    it('création : dossiers et clé transmis, réponse au format du contrat ; clé et limites contrôlées', async () => {
+      const res = await authed(request(app.getHttpServer()).post('/api/v1/recovery/filings'))
+        .set('Idempotency-Key', 'cle-depot-0001')
+        .send({ cases: [caseInput('FA-1'), caseInput('FA-2'), caseInput('FA-3')] });
+      expect(res.status).toBe(200);
+      const call = recovery.stub.last('createCaseFiling');
+      expect(call?.request['idempotencyKey']).toBe('cle-depot-0001');
+      expect((call?.request['cases'] as unknown[]).length).toBe(3);
+      expect(call?.request['cases']).toMatchObject([
+        { claims: [{ reference: 'FA-1', evidenceFileIds: [FILE] }], debtors: [{}, { role: 'guarantor' }] },
+        {},
+        {},
+      ]);
+      expect(call?.context?.user?.userId).toBe(USER_ID);
+      expect(res.body).toMatchObject({
+        created: true,
+        filing: { id: RECOVERY_ID, feeTotal: { currency: 'XOF' }, cases: [{ caseFee: { currency: 'XOF' } }] },
+      });
+
+      const missingKey = await authed(request(app.getHttpServer()).post('/api/v1/recovery/filings')).send({
+        cases: [caseInput('FA-1')],
+      });
+      expect(missingKey.status).toBe(400);
+      const tooMany = await authed(request(app.getHttpServer()).post('/api/v1/recovery/filings'))
+        .set('Idempotency-Key', 'cle-depot-0002')
+        .send({ cases: Array.from({ length: 51 }, (_, index) => caseInput(`FA-${index}`)) });
+      expect(tooMany.status).toBe(400);
+      expect(tooMany.body.error.code).toBe('GATEWAY_VALIDATION_FAILED');
+      const empty = await authed(request(app.getHttpServer()).post('/api/v1/recovery/filings'))
+        .set('Idempotency-Key', 'cle-depot-0003')
+        .send({ cases: [] });
+      expect(empty.status).toBe(400);
+      expect(recovery.stub.calls).toHaveLength(1);
+      const anonymous = await web(request(app.getHttpServer()).post('/api/v1/recovery/filings'))
+        .set('Idempotency-Key', 'cle-depot-0004')
+        .send({ cases: [caseInput('FA-1')] });
+      expect(anonymous.status).toBe(401);
+    });
+
+    it('lecture, mandat groupé et paiement : identifiant du dépôt et clé rangés dans la demande', async () => {
+      const id = '0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d7002';
+      const read = await authed(request(app.getHttpServer()).get(`/api/v1/recovery/filings/${id}`));
+      expect(read.status).toBe(200);
+      expect(recovery.stub.last('getCaseFiling')?.request).toEqual({ filingId: id });
+      expect(read.body).toMatchObject({ id: RECOVERY_ID, status: expect.any(String) });
+
+      const mandate = await authed(
+        request(app.getHttpServer()).post(`/api/v1/recovery/filings/${id}/mandate`),
+      ).send({ duplicatesAcknowledged: true });
+      expect(mandate.status).toBe(200);
+      expect(recovery.stub.last('prepareFilingMandate')?.request).toEqual({
+        filingId: id,
+        duplicatesAcknowledged: true,
+      });
+      expect(mandate.body).toMatchObject({ filing: { id: RECOVERY_ID }, signatureRequestId: RECOVERY_ID });
+
+      const pay = await authed(
+        request(app.getHttpServer()).post(`/api/v1/recovery/filings/${id}/fee/pay`),
+      ).set('Idempotency-Key', 'cle-paiement-depot-1');
+      expect(pay.status).toBe(200);
+      expect(recovery.stub.last('payFilingFee')?.request).toEqual({
+        filingId: id,
+        idempotencyKey: 'cle-paiement-depot-1',
+      });
+      expect(pay.body.feeTotal).toMatchObject({ currency: 'XOF' });
+
+      const badId = await authed(request(app.getHttpServer()).get('/api/v1/recovery/filings/pas-un-uuid'));
+      expect(badId.status).toBe(400);
+    });
+
+    it('solde insuffisant : l’erreur de recovery et le montant manquant passent tels quels', async () => {
+      recovery.stub.on('payFilingFee', () =>
+        Promise.reject(
+          AppError.precondition('RECOVERY_INSUFFICIENT_FUNDS', 'Solde insuffisant : il manque 35 000 FCFA.', {
+            missing: { amount: 35000, currency: 'XOF' },
+          }),
+        ),
+      );
+      const res = await authed(
+        request(app.getHttpServer()).post(`/api/v1/recovery/filings/${RECOVERY_ID}/fee/pay`),
+      ).set('Idempotency-Key', 'cle-paiement-depot-2');
+      expect(res.status).toBe(422);
+      expect(res.body.error).toMatchObject({
+        code: 'RECOVERY_INSUFFICIENT_FUNDS',
+        details: { missing: { amount: 35000 } },
+      });
+    });
+
+    it('pièce rattachée à des créances : claimIds transmis', async () => {
+      const claim = '0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d7003';
+      const res = await authed(
+        request(app.getHttpServer()).post(`/api/v1/recovery/cases/${RECOVERY_ID}/documents`),
+      ).send({ fileId: FILE, label: 'Facture', claimIds: [claim] });
+      expect(res.status).toBe(200);
+      expect(recovery.stub.last('addCaseDocument')?.request).toEqual({
+        caseId: RECOVERY_ID,
+        fileId: FILE,
+        label: 'Facture',
+        claimIds: [claim],
+      });
+      expect(res.body.claimIds).toEqual([RECOVERY_ID]);
+    });
+  });
+
   it('débiteur : session transmise en métadonnée, clé d’idempotence dans la demande', async () => {
     const res = await web(request(app.getHttpServer()).post('/api/v1/recovery/debtor/payments'))
       .set('X-Debtor-Session', DEBTOR_TOKEN)
@@ -229,6 +367,66 @@ describe('gateway → recovery', () => {
         expect(res.status).toBe(403);
       }
       expect(recovery.stub.calls).toHaveLength(0);
+    });
+
+    it('proposition du débiteur et lien du débiteur : chargé et superviseurs seulement, champs transmis', async () => {
+      const PLAN = `/api/v1/admin/recovery/payment-plans/${RECOVERY_ID}/review`;
+      const RENEWAL = `${CASE}/debtor-link-renewals`;
+      const http = () => request(app.getHttpServer());
+      // Ni la finance ni le juriste ; la clé d'idempotence est exigée pour une réponse au débiteur.
+      for (const [req, bearer] of [
+        [() => http().post(PLAN), await staff(['finance_officer'])],
+        [() => http().post(PLAN), await staff(['legal_officer'])],
+        [() => http().post(RENEWAL), await staff(['finance_officer'])],
+      ] as const) {
+        const res = await backoffice(req().set('Idempotency-Key', 'cle-0192f1c4-0005'), bearer).send({});
+        expect(res.status).toBe(403);
+      }
+      const agent = await staff(['recovery_agent']);
+      const noKey = await backoffice(http().post(PLAN), agent).send({ decision: 'approve' });
+      expect(noKey.status).toBe(400);
+      const unknown = await backoffice(
+        http().post(PLAN).set('Idempotency-Key', 'cle-0192f1c4-0006'),
+        agent,
+      ).send({
+        decision: 'maybe',
+      });
+      expect(unknown.status).toBe(400);
+      expect(recovery.stub.calls).toHaveLength(0);
+
+      const counter = await backoffice(
+        http().post(PLAN).set('Idempotency-Key', 'cle-0192f1c4-0007'),
+        agent,
+      ).send({
+        decision: 'counter_propose',
+        terms: {
+          firstAmount: { amount: 100000, currency: 'XOF' },
+          firstDueDate: '2026-12-15',
+          rhythm: 'monthly',
+          installmentsCount: 5,
+        },
+      });
+      expect(counter.status).toBe(200);
+      expect(recovery.stub.last('reviewDebtorPaymentPlan')?.request).toMatchObject({
+        planId: RECOVERY_ID,
+        decision: 'counter_propose',
+        idempotencyKey: 'cle-0192f1c4-0007',
+        terms: { installmentsCount: 5, rhythm: 'monthly' },
+      });
+      expect(counter.body).toMatchObject({ id: RECOVERY_ID, awaiting: 'agent' });
+      expect(counter.body).toHaveProperty('counterProposalOf');
+
+      const renewal = await backoffice(http().post(RENEWAL), await staff(['recovery_supervisor'])).send({
+        debtorId: RECOVERY_ID,
+        reason: 'Lien transmis par erreur',
+      });
+      expect(renewal.status).toBe(200);
+      expect(recovery.stub.last('renewDebtorLink')?.request).toMatchObject({
+        caseId: RECOVERY_ID,
+        debtorId: RECOVERY_ID,
+        reason: 'Lien transmis par erreur',
+      });
+      expect(Object.keys(renewal.body).sort()).toEqual(['debtorId', 'previousRevoked', 'renewedAt']);
     });
 
     it('partenaire : permission recovery.assignment.perform exigée, transmise à recovery', async () => {

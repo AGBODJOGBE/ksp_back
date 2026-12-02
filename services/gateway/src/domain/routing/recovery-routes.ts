@@ -32,6 +32,16 @@ const CASE_WORKERS = [
 ] as const;
 /** Recevabilité, affectation, accords, clôture. */
 const SUPERVISORS = ['recovery_supervisor', 'recovery_admin', 'super_admin'] as const;
+/**
+ * Proposition d'échéancier du débiteur et lien du débiteur remplacé (ADR-061 amendé) : le chargé du
+ * dossier, le superviseur, les administrateurs.
+ */
+const AGENTS_AND_SUPERVISORS = [
+  'recovery_agent',
+  'recovery_supervisor',
+  'recovery_admin',
+  'super_admin',
+] as const;
 /** Changement d'étape. */
 const SUPERVISORS_AND_LEGAL = [
   'recovery_supervisor',
@@ -132,6 +142,46 @@ export const RECOVERY_ROUTES = [
     method: 'POST',
     path: '/api/v1/recovery/cases/{id}/fee/pay',
     grpc: `${CREDITOR}/PayCaseFee`,
+    access: { level: 'authenticated' },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+    idempotencyKey: 'required',
+  },
+  // Dépôt groupé (ADR-060, complément du 2026-12-01) : créancier connecté, recovery refuse un membre
+  // lecteur d'organisation ; envoi de 50 dossiers au plus, limité à part.
+  {
+    operationId: 'recoveryCreateCaseFiling',
+    method: 'POST',
+    path: '/api/v1/recovery/filings',
+    grpc: `${CREDITOR}/CreateCaseFiling`,
+    access: { level: 'authenticated' },
+    rateLimit: 'recovery_filing',
+    requiresKnownClient: false,
+    idempotencyKey: 'required',
+  },
+  {
+    operationId: 'recoveryGetCaseFiling',
+    method: 'GET',
+    path: '/api/v1/recovery/filings/{id}',
+    grpc: `${CREDITOR}/GetCaseFiling`,
+    access: { level: 'authenticated' },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+  },
+  {
+    operationId: 'recoveryPrepareFilingMandate',
+    method: 'POST',
+    path: '/api/v1/recovery/filings/{id}/mandate',
+    grpc: `${CREDITOR}/PrepareFilingMandate`,
+    access: { level: 'authenticated' },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+  },
+  {
+    operationId: 'recoveryPayFilingFee',
+    method: 'POST',
+    path: '/api/v1/recovery/filings/{id}/fee/pay',
+    grpc: `${CREDITOR}/PayFilingFee`,
     access: { level: 'authenticated' },
     rateLimit: 'authenticated',
     requiresKnownClient: false,
@@ -565,6 +615,19 @@ export const RECOVERY_ROUTES = [
     idempotencyKey: 'required',
   },
   {
+    operationId: 'recoveryAdminRenewDebtorLink',
+    method: 'POST',
+    path: '/api/v1/admin/recovery/cases/{id}/debtor-link-renewals',
+    grpc: `${ADMIN}/RenewDebtorLink`,
+    access: {
+      level: 'authenticated',
+      anyRole: AGENTS_AND_SUPERVISORS,
+      recentMfaSeconds: BACKOFFICE_MFA_SECONDS,
+    },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+  },
+  {
     operationId: 'recoveryAdminAddNote',
     method: 'POST',
     path: '/api/v1/admin/recovery/cases/{id}/notes',
@@ -591,6 +654,20 @@ export const RECOVERY_ROUTES = [
     access: { level: 'authenticated', anyRole: SUPERVISORS, recentMfaSeconds: BACKOFFICE_MFA_SECONDS },
     rateLimit: 'authenticated',
     requiresKnownClient: false,
+  },
+  {
+    operationId: 'recoveryAdminReviewDebtorPaymentPlan',
+    method: 'POST',
+    path: '/api/v1/admin/recovery/payment-plans/{id}/review',
+    grpc: `${ADMIN}/ReviewDebtorPaymentPlan`,
+    access: {
+      level: 'authenticated',
+      anyRole: AGENTS_AND_SUPERVISORS,
+      recentMfaSeconds: BACKOFFICE_MFA_SECONDS,
+    },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+    idempotencyKey: 'required',
   },
   {
     operationId: 'recoveryAdminProposeSettlement',

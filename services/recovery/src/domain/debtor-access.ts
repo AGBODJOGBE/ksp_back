@@ -3,14 +3,19 @@ import { type CaseStatus } from './case';
 import { type Outcome, refusal, success } from './outcome';
 
 /**
- * Accès du débiteur sans compte (partie 7, 17.3 ; ADR-061) : un lien personnel valable 30 jours,
- * renouvelé à chaque relance ; un code envoyé au téléphone du débiteur à chaque ouverture ; 5 codes
- * faux bloquent l'accès une heure ; puis une session courte (30 minutes). Jetons et codes sont tirés et
- * hachés par l'infrastructure : le domaine ne règle que les durées et les compteurs.
+ * Accès du débiteur sans compte (partie 7, 17.3 ; ADR-061 amendé le 2026-12-01) : un lien personnel par
+ * débiteur et par dossier, le même dans tous les messages, valable tant que le dossier est ouvert ; un
+ * code envoyé au téléphone du débiteur à chaque ouverture ; 5 codes faux bloquent l'accès une heure ;
+ * puis une session courte (30 minutes). Jetons et codes sont tirés et hachés par l'infrastructure : le
+ * domaine ne règle que les durées et les compteurs.
  */
 export interface DebtorLink {
   issuedAt: Date;
-  expiresAt: Date;
+  /**
+   * Fin de validité : null tant que le dossier est ouvert (le lien vaut jusqu'à la clôture) ; à la
+   * clôture, fin de la lecture seule.
+   */
+  expiresAt: Date | null;
   revokedAt: Date | null;
 }
 
@@ -21,9 +26,23 @@ export interface CodeAttempts {
 
 export const NO_ATTEMPTS: CodeAttempts = { failures: 0, lockedUntil: null };
 
-/** Nouveau lien, ou lien renouvelé à une relance (l'ancien jeton est révoqué). */
-export function issueLink(now: Date, debtorLinkDays: number): DebtorLink {
-  return { issuedAt: now, expiresAt: addDaysToInstant(now, debtorLinkDays), revokedAt: null };
+/**
+ * Lien d'un dossier ouvert : sans date de fin, il vaut jusqu'à la clôture. Il n'est remplacé (l'ancien
+ * révoqué avec ses sessions) qu'au changement d'un téléphone ou d'un e-mail du débiteur, ou à la
+ * demande du chargé.
+ */
+export function openCaseLink(now: Date): DebtorLink {
+  return { issuedAt: now, expiresAt: null, revokedAt: null };
+}
+
+/** Lien en lecture seule d'un dossier clos, valable jusqu'à la fin de cette lecture seule. */
+export function closedCaseLink(now: Date, until: Date): DebtorLink {
+  return { issuedAt: now, expiresAt: until, revokedAt: null };
+}
+
+/** Le lien est-il encore valable à `now` (ni révoqué, ni arrivé à sa fin de validité) ? */
+export function isLinkActive(link: DebtorLink, now: Date): boolean {
+  return link.revokedAt === null && (link.expiresAt === null || now < link.expiresAt);
 }
 
 /**
@@ -31,7 +50,7 @@ export function issueLink(now: Date, debtorLinkDays: number): DebtorLink {
  * `RECOVERY_DEBTOR_LINK_INVALID` (404), sans dire pourquoi : un jeton inconnu répond pareil.
  */
 export function checkLink(link: DebtorLink, now: Date): Outcome<DebtorLink> {
-  if (link.revokedAt !== null || now >= link.expiresAt) {
+  if (!isLinkActive(link, now)) {
     return refusal('RECOVERY_DEBTOR_LINK_INVALID', 'Lien inconnu ou expiré');
   }
   return success(link);
