@@ -176,6 +176,41 @@ export function computeScore(record: RecoveryCaseRecord, settings: FullSettings,
   return { value: score.value, breakdown: score.breakdown, inputs, computedAt: now };
 }
 
+/** Pièces justificatives du dossier (fichiers). */
+export function evidenceFiles(record: Pick<RecoveryCaseRecord, 'documents'>): Set<string> {
+  return new Set(
+    record.documents
+      .filter((document) => document.kind === 'evidence' && document.fileId !== null)
+      .map((document) => document.fileId!),
+  );
+}
+
+/**
+ * Avant le mandat (ADR-060, dépôt groupé) : au moins une pièce, et chaque créance prouvée par une
+ * pièce du dossier. `field` préfixe le champ en erreur (dossier d'un dépôt).
+ */
+export function requireClaimsEvidence(
+  record: Pick<RecoveryCaseRecord, 'documents' | 'claims'>,
+  field = '',
+): void {
+  const files = evidenceFiles(record);
+  if (files.size === 0) {
+    throw RecoveryErrors.invalid(
+      `${field}evidenceFileIds`,
+      'Au moins une pièce prouvant la créance avant le mandat.',
+    );
+  }
+  const index = record.claims.findIndex(
+    (claim) => !claim.evidenceFileIds.some((fileId) => files.has(fileId)),
+  );
+  if (index >= 0) {
+    throw RecoveryErrors.invalid(
+      `${field}claims[${index}].evidenceFileIds`,
+      `La créance ${record.claims[index]!.reference} n’est prouvée par aucune pièce : ajoutez-en une avant le mandat.`,
+    );
+  }
+}
+
 /** Critères de l'injonction de payer réunis (étape 6) : créance certaine, liquide, exigible. */
 export function injunctionEligible(record: RecoveryCaseRecord, today: LocalDay): boolean {
   if (!record.earliestDueDate) return false;
@@ -233,6 +268,7 @@ export function emptyCase(input: {
   createdBy: string;
   source: RecoveryCaseRecord['source'];
   importId: string | null;
+  filingId?: string | null;
   idempotencyKey: string | null;
   planScale: PlanScale | null;
   now: Date;
@@ -249,6 +285,7 @@ export function emptyCase(input: {
     createdBy: input.createdBy,
     source: input.source,
     importId: input.importId,
+    filingId: input.filingId ?? null,
     communeKey: null,
     preserveRelationship: false,
     planScale: input.planScale,

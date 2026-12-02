@@ -1,11 +1,10 @@
-import { AppError } from '@ksp/platform';
 import { changeStatus } from '../../domain/case';
 import { type FullSettings } from '../ports';
 import { loadSettings } from '../settings.use-cases';
 import { unwrap } from '../shared/errors';
 import { rejectCase } from './admin-cases.use-cases';
 import { CaseErrors } from './case-errors';
-import { payCaseFee, settleRejectedFee } from './case-fees';
+import { isRefusal, payCaseFee, payFilingFee } from './case-fees';
 import { UUID } from './case-input';
 import { creditorActor, evidenceEntry, SYSTEM } from './case-rules';
 import { type CaseDeps } from './creditor-cases.use-cases';
@@ -18,12 +17,10 @@ const BATCH = 50;
 export interface CaseDeadlinesReport {
   /** Brouillons et dossiers non payés supprimés (R-SD-04). */
   deleted: number;
-  /** Paiements restés sans réponse de wallet, confirmés au rapprochement. */
+  /** Paiements restés sans réponse de wallet, confirmés au rapprochement (dossier ou dépôt). */
   reconciled: number;
   /** Dossiers classés faute de complément (4.4). */
   closed: number;
-  /** Remboursements et forfaits d'étude passés. */
-  settled: number;
   failed: number;
 }
 
@@ -32,10 +29,10 @@ export interface CaseDeadlinesReport {
  * 1. dossier non payé à l'issue du délai de paiement des frais (7 jours depuis sa création) :
  *    supprimé comme brouillon (R-SD-04) ; un paiement demandé sans réponse de wallet est d'abord
  *    rapproché par le même débit (même clé) : débité, le dossier part en examen ; refusé, il est
- *    supprimé ;
+ *    supprimé. Les dossiers d'un dépôt groupé sont traités avec leur dépôt (débit unique rapproché,
+ *    puis dossiers supprimés et dépôt vide supprimé) ;
  * 2. complément demandé sans réponse dans le délai (15 jours) : dossier classé (`rejected`, motif
- *    `incomplete`), frais remboursés moins le forfait d'étude (4.4) ;
- * 3. remboursement ou forfait d'étude d'un dossier refusé resté en échec : repris avec la même clé.
+ *    `incomplete`). Les frais d'étude du dossier restent acquis (jamais remboursés).
  * Plusieurs instances peuvent tourner : chaque écriture est conditionnée par la version du dossier,
  * chaque appel à wallet est idempotent. Une erreur sur un dossier n'arrête pas les suivants.
  */
@@ -45,10 +42,15 @@ export class WatchCaseDeadlinesUseCase {
   async execute(): Promise<CaseDeadlinesReport> {
     const now = this.deps.clock.now();
     const { settings } = await loadSettings(this.deps.settings);
-    const report: CaseDeadlinesReport = { deleted: 0, reconciled: 0, closed: 0, settled: 0, failed: 0 };
+    const report: CaseDeadlinesReport = { deleted: 0, reconciled: 0, closed: 0, failed: 0 };
 
     const unpaidBefore = new Date(now.getTime() - settings.feePaymentDays * DAY_MS);
+    const filings = new Set<string>();
     for (const record of await this.deps.cases.listUnpaidCreatedBefore(unpaidBefore, BATCH)) {
+      if (record.filingId) {
+        filings.add(record.filingId);
+        continue;
+      }
       try {
         let current: RecoveryCaseRecord | null = record;
         if (current.status === 'awaiting_fee' && current.fee.debitAttemptedAt !== null) {
@@ -59,15 +61,14 @@ export class WatchCaseDeadlinesUseCase {
           current = await this.deps.cases.find(record.id);
           if (!current || current.fee.paidAt) continue;
         }
-        const deleted = await this.deps.cases.deleteUnpaid(current, {
-          actorId: 'system',
-          action: 'case.unpaid_deleted',
-          entityType: 'recovery_case',
-          entityId: current.id,
-          at: now,
-          details: { number: current.number, status: current.status },
-        });
-        if (deleted) report.deleted += 1;
+        if (await this.deleteUnpaid(current, now)) report.deleted += 1;
+      } catch {
+        report.failed += 1;
+      }
+    }
+    for (const filingId of filings) {
+      try {
+        await this.expireFiling(filingId, settings, now, report);
       } catch {
         report.failed += 1;
       }
@@ -88,13 +89,53 @@ export class WatchCaseDeadlinesUseCase {
         report.failed += 1;
       }
     }
-
-    for (const record of await this.deps.cases.listPendingFeeSettlements(BATCH)) {
-      const { error } = await settleRejectedFee(this.deps, record);
-      if (error) report.failed += 1;
-      else report.settled += 1;
-    }
     return report;
+  }
+
+  private deleteUnpaid(record: RecoveryCaseRecord, now: Date): Promise<boolean> {
+    return this.deps.cases.deleteUnpaid(record, {
+      actorId: 'system',
+      action: 'case.unpaid_deleted',
+      entityType: 'recovery_case',
+      entityId: record.id,
+      at: now,
+      details: {
+        number: record.number,
+        status: record.status,
+        ...(record.filingId ? { filingId: record.filingId } : {}),
+      },
+    });
+  }
+
+  /**
+   * Dépôt groupé non payé dans le délai : un débit resté sans réponse est d'abord rejoué avec la même
+   * clé (débité : tous ses dossiers partent en examen) ; sinon ses dossiers non payés sont supprimés,
+   * puis le dépôt devenu vide.
+   */
+  private async expireFiling(
+    filingId: string,
+    settings: FullSettings,
+    now: Date,
+    report: CaseDeadlinesReport,
+  ): Promise<void> {
+    const aggregate = await this.deps.filings.find(filingId);
+    if (!aggregate || aggregate.filing.fee.paidAt) return;
+    if (aggregate.filing.fee.debitAttemptedAt !== null) {
+      try {
+        await payFilingFee(this.deps, aggregate, settings, SYSTEM);
+        report.reconciled += 1;
+        return;
+      } catch (error) {
+        if (!isRefusal(error)) throw error;
+      }
+    }
+    const latest = await this.deps.filings.find(filingId);
+    if (!latest || latest.filing.fee.paidAt) return;
+    for (const record of latest.cases) {
+      if (record.fee.paidAt || (record.status !== 'draft' && record.status !== 'awaiting_fee')) continue;
+      if (await this.deleteUnpaid(record, now)) report.deleted += 1;
+    }
+    await this.deps.filings.deleteIfEmpty(filingId);
   }
 
   /**
@@ -106,9 +147,7 @@ export class WatchCaseDeadlinesUseCase {
       await payCaseFee(this.deps, record, settings, SYSTEM);
       return true;
     } catch (error) {
-      if (error instanceof AppError && error.kind !== 'UNAVAILABLE' && error.kind !== 'DEADLINE_EXCEEDED') {
-        return false;
-      }
+      if (isRefusal(error)) return false;
       throw error;
     }
   }

@@ -257,6 +257,11 @@ x-ksp-rate-limits:
     per: minute
     key: user
     description: Import de factures par tableur (R-SD-01) ; chaque import lit et contrôle un fichier.
+  recovery_filing:
+    limit: 5
+    per: minute
+    key: user
+    description: Dépôt groupé (ADR-060) ; chaque envoi crée jusqu’à 50 dossiers et rattache leurs pièces.
 
 # Préfixes réservés, sans route pour l'instant.
 x-ksp-reserved-prefixes:
@@ -20457,7 +20462,7 @@ paths:
         - Recouvrement
       operationId: recoveryAddCaseDocument
       summary: Ajouter un justificatif
-      description: Fichier déjà envoyé par `POST /api/v1/file/uploads` (finalité `recovery_evidence`), rattaché au dossier. 20 pièces au plus.
+      description: 'Fichier déjà envoyé par `POST /api/v1/file/uploads` (finalité `recovery_evidence`), rattaché au dossier. 20 pièces au plus. La pièce prouve les créances `claimIds` du dossier, ou toutes ses créances si la liste est absente ; une pièce déjà déposée est rattachée en plus aux créances données.'
       x-ksp-grpc: ksp.recovery.v1.RecoveryCreditorService/AddCaseDocument
       x-ksp-access: authenticated
       x-ksp-rate-limit: authenticated
@@ -20509,7 +20514,7 @@ paths:
         - Recouvrement
       operationId: recoveryPrepareMandate
       summary: Préparer le mandat et recevoir le code de signature
-      description: R-SD-03. Produit le mandat (modèle `recovery_mandate`) avec la tarification figée et envoie un code au créancier ; la signature se fait par `POST /api/v1/document/signatures/{id}/sign` avec `signatureRequestId`. À la signature (`document.signature.completed`), le dossier passe `awaiting_fee`.
+      description: 'R-SD-03. Produit le mandat (modèle `recovery_mandate`, dernière version) avec la tarification figée et envoie un code au créancier ; la signature se fait par `POST /api/v1/document/signatures/{id}/sign` avec `signatureRequestId`. À la signature (`document.signature.completed`), le dossier passe `awaiting_fee`. Chaque créance doit être prouvée par une pièce. Un dossier d’un dépôt groupé se signe avec son dépôt (`POST /api/v1/recovery/filings/{id}/mandate`) : `RECOVERY_INVALID_TRANSITION` avec `details.filingId`.'
       x-ksp-grpc: ksp.recovery.v1.RecoveryCreditorService/PrepareMandate
       x-ksp-access: authenticated
       x-ksp-rate-limit: authenticated
@@ -20559,7 +20564,7 @@ paths:
         - Recouvrement
       operationId: recoveryPayCaseFee
       summary: Payer les frais de dossier
-      description: 'R-SD-04. Débit du portefeuille prépayé du contexte actif ; le dossier passe `under_review`. Solde insuffisant : `RECOVERY_INSUFFICIENT_FUNDS` (`details.missing`), recharger par `POST /api/v1/wallet/me/top-ups` puis rejouer avec la même clé. Mandat non signé : `RECOVERY_MANDATE_NOT_SIGNED`.'
+      description: 'R-SD-04. Débit du portefeuille prépayé du contexte actif ; le dossier passe `under_review`. Les frais de dossier sont les frais d’étude du dossier : jamais remboursés, que le dossier soit accepté, refusé, classé faute de complément ou irrecouvrable (décision du 2026-11-25). Solde insuffisant : `RECOVERY_INSUFFICIENT_FUNDS` (`details.missing`), recharger par `POST /api/v1/wallet/me/top-ups` puis rejouer avec la même clé. Mandat non signé : `RECOVERY_MANDATE_NOT_SIGNED`. Un dossier d’un dépôt groupé se paie avec son dépôt : `RECOVERY_INVALID_TRANSITION` avec `details.filingId`.'
       x-ksp-grpc: ksp.recovery.v1.RecoveryCreditorService/PayCaseFee
       x-ksp-access: authenticated
       x-ksp-rate-limit: authenticated
@@ -20578,6 +20583,212 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryCase'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/recovery/filings:
+    post:
+      tags:
+        - Recouvrement
+      operationId: recoveryCreateCaseFiling
+      summary: Créer un dépôt groupé (plusieurs dossiers)
+      description: 'ADR-060 (complément du 2026-12-01). Jusqu’à 50 dossiers saisis en une fois, un par débiteur et par dette (débiteur principal, codébiteurs, caution), chacun contrôlé comme `POST /api/v1/recovery/cases` ; chaque créance cite au moins une pièce (`claims[].evidenceFileIds`), une même pièce peut servir à plusieurs créances du même dossier, jamais à deux dossiers. Erreur d’un dossier : `details.field` préfixé par `cases[n].`. Les dossiers sont créés en brouillon, reliés par le dépôt ; leurs frais (frais d’étude du dossier, non remboursables) sont estimés par dossier et au total. Rejeu de la même saisie avec la même clé : même dépôt (`created: false`).'
+      x-ksp-grpc: ksp.recovery.v1.RecoveryCreditorService/CreateCaseFiling
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: recovery_filing
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryCreateFilingRequest'
+            example:
+              cases:
+                - kind: b2b
+                  nature: unpaid_invoice
+                  debtors:
+                    - kind: company
+                      role: main
+                      legalName: SARL Exemple Distribution
+                      phones:
+                        - '+2290197000045'
+                      emails: []
+                  claims:
+                    - reference: FA-2026-0142
+                      amount:
+                        amount: 850000
+                        currency: XOF
+                      dueDate: 2026-08-31
+                      evidenceFileIds:
+                        - 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d7001
+                  priorEffort:
+                    remindersCount: 2
+                    channels:
+                      - phone
+                    debtAcknowledged: false
+                    preserveRelationship: false
+                  evidenceFileIds:
+                    - 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d7001
+      responses:
+        '200':
+          description: Succès (ou opération déjà faite avec cette clé)
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryFilingCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/recovery/filings/{id}:
+    get:
+      tags:
+        - Recouvrement
+      operationId: recoveryGetCaseFiling
+      summary: Dépôt groupé
+      description: 'ADR-060. Dossiers du dépôt, frais de chacun (estimés selon les règles publiées tant que le mandat n’est pas préparé, figés ensuite) et total, mandat groupé, débit unique. Dépôt inconnu ou d’un autre créancier : `RECOVERY_FILING_NOT_FOUND`.'
+      x-ksp-grpc: ksp.recovery.v1.RecoveryCreditorService/GetCaseFiling
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RecoveryId'
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryCaseFiling'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/recovery/filings/{id}/mandate:
+    post:
+      tags:
+        - Recouvrement
+      operationId: recoveryPrepareFilingMandate
+      summary: Préparer le mandat groupé et recevoir un seul code de signature
+      description: 'R-SD-03, ADR-060. Tous les dossiers du dépôt doivent être des brouillons complets (chaque créance prouvée par une pièce, montant minimum) ; dossiers semblables à confirmer (`details.duplicates`, détail par dossier dans `details.byCase`). Fige pour chaque dossier sa règle de frais et de commission, produit un seul mandat (modèle `recovery_group_mandate`) qui liste les dossiers et envoie un seul code au créancier ; la signature se fait par `POST /api/v1/document/signatures/{id}/sign` avec `signatureRequestId`. À la signature, tous les dossiers passent `awaiting_fee` et gardent chacun la référence du mandat signé. Un dossier modifié après la préparation rend le mandat à refaire.'
+      x-ksp-grpc: ksp.recovery.v1.RecoveryCreditorService/PrepareFilingMandate
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RecoveryId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryPrepareFilingMandateRequest'
+            example:
+              duplicatesAcknowledged: true
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryFilingMandatePrepared'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/recovery/filings/{id}/fee/pay:
+    post:
+      tags:
+        - Recouvrement
+      operationId: recoveryPayFilingFee
+      summary: Payer les frais du dépôt en un seul débit
+      description: 'R-SD-04, ADR-060. Un seul débit du portefeuille prépayé du contexte actif pour la somme des frais figés des dossiers (frais d’étude, jamais remboursés, même pour un dossier refusé) ; chaque dossier passe `under_review`. Solde insuffisant : `RECOVERY_INSUFFICIENT_FUNDS` (`details.missing` : montant à ajouter), recharger par `POST /api/v1/wallet/me/top-ups` puis rejouer. Mandat groupé non signé : `RECOVERY_MANDATE_NOT_SIGNED`. Un rejeu ne débite jamais deux fois.'
+      x-ksp-grpc: ksp.recovery.v1.RecoveryCreditorService/PayFilingFee
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RecoveryId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Succès (ou opération déjà faite avec cette clé)
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryCaseFiling'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -22420,7 +22631,7 @@ paths:
         - Recouvrement (back-office)
       operationId: recoveryAdminAssessCase
       summary: Décider la recevabilité
-      description: UC-RC-14. Recevable (avec affectation facultative), complément demandé (15 jours), irrecevable (frais remboursés moins le forfait d’étude). Le score est calculé à l’examen.
+      description: UC-RC-14. Recevable (avec affectation facultative), complément demandé (15 jours), irrecevable (les frais d’étude du dossier restent acquis, jamais remboursés). Le score est calculé à l’examen.
       x-ksp-grpc: ksp.recovery.v1.RecoveryAdminService/AssessCase
       x-ksp-access: authenticated
       x-ksp-rate-limit: authenticated
@@ -24024,7 +24235,7 @@ paths:
         - Recouvrement (back-office)
       operationId: recoveryAdminListPricingRules
       summary: Règles tarifaires
-      description: ADR-062. Frais de dossier, commission de recouvrement, forfait d’étude.
+      description: 'ADR-062. Frais de dossier (frais d’étude du dossier, non remboursables) et commission de recouvrement. `study_fee` (forfait d’étude) est obsolète : les règles déjà enregistrées restent lisibles, aucune ne se crée, ne se publie ni ne se simule plus.'
       x-ksp-grpc: ksp.recovery.v1.RecoveryAdminService/ListPricingRules
       x-ksp-access: authenticated
       x-ksp-rate-limit: authenticated
@@ -38302,6 +38513,13 @@ components:
         description:
           type: string
           maxLength: 300
+        evidenceFileIds:
+          type: array
+          description: 'Pièces qui prouvent cette créance (fichiers `recovery_evidence`) ; une même pièce peut servir à plusieurs créances du dossier. Dépôt groupé : au moins une. Dossier seul : si aucune créance n’en cite, chaque pièce vaut pour toutes les créances ; sinon chaque créance en cite au moins une et chaque pièce de `evidenceFileIds` sert au moins une créance.'
+          items:
+            type: string
+            format: uuid
+          maxItems: 20
     RecoveryClaim:
       type: object
       additionalProperties: false
@@ -38326,6 +38544,12 @@ components:
           type:
             - string
             - 'null'
+        evidenceFileIds:
+          type: array
+          description: Pièces du dossier (fichiers) qui prouvent cette créance
+          items:
+            type: string
+            format: uuid
     RecoveryPriorEffort:
       type: object
       additionalProperties: false
@@ -38525,6 +38749,12 @@ components:
           format: uuid
         label:
           type: string
+        claimIds:
+          type: array
+          description: 'Justificatif : créances du dossier qu’il prouve ; vide pour les autres pièces'
+          items:
+            type: string
+            format: uuid
         addedBy:
           $ref: '#/components/schemas/RecoveryActor'
         addedAt:
@@ -39090,6 +39320,7 @@ components:
         amount:
           $ref: '#/components/schemas/Money'
         status:
+          description: '`unpaid` ou `paid` ; `refunded` est obsolète, plus jamais rendu (frais d’étude du dossier, jamais remboursés).'
           enum:
             - unpaid
             - paid
@@ -39101,6 +39332,8 @@ components:
           format: date-time
         refundedAmount:
           $ref: '#/components/schemas/Money'
+          description: Obsolète, toujours 0 (les frais de dossier ne sont plus remboursés, décision du 2026-11-25).
+          deprecated: true
         walletTransactionId:
           type:
             - string
@@ -39473,6 +39706,12 @@ components:
           description: Remises pour paiement immédiat du dossier (R-PR-05), la plus récente d’abord
           items:
             $ref: '#/components/schemas/RecoverySettlement'
+        filingId:
+          type:
+            - string
+            - 'null'
+          description: Dépôt groupé du dossier (signé et payé avec lui) ; null pour un dossier seul
+          format: uuid
     RecoveryCaseSummary:
       type: object
       additionalProperties: false
@@ -40063,6 +40302,9 @@ components:
           $ref: '#/components/schemas/Money'
         pricing:
           $ref: '#/components/schemas/RecoveryFrozenPricing'
+        caseFeeNotice:
+          type: string
+          description: Mention à montrer avec les frais (« Frais d’étude du dossier, non remboursables… »)
     RecoveryCaseCreated:
       type: object
       additionalProperties: false
@@ -40102,6 +40344,13 @@ components:
           type: string
           minLength: 1
           maxLength: 140
+        claimIds:
+          type: array
+          description: Créances du dossier que la pièce prouve ; absente ou vide, toutes les créances
+          items:
+            type: string
+            format: uuid
+          maxItems: 200
     RecoveryPrepareMandateRequest:
       type: object
       additionalProperties: false
@@ -40201,6 +40450,165 @@ components:
               code:
                 type: string
                 description: phone_invalid, due_date_missing, amount_invalid…
+    RecoveryCreateFilingRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - cases
+      properties:
+        cases:
+          type: array
+          description: Un dossier par débiteur et par dette ; chaque créance cite au moins une pièce.
+          items:
+            $ref: '#/components/schemas/RecoveryCaseInput'
+          minItems: 1
+          maxItems: 50
+    RecoveryFilingCase:
+      type: object
+      additionalProperties: false
+      required:
+        - caseId
+        - caseNumber
+        - status
+        - debtorName
+        - amountDue
+        - caseFee
+        - commissionSummary
+        - possibleDuplicates
+      properties:
+        caseId:
+          type: string
+          format: uuid
+        caseNumber:
+          type: string
+        status:
+          type: string
+          description: Statut du dossier (celui de `RecoveryCase`)
+        debtorName:
+          type: string
+          description: Nom affiché du débiteur principal
+        amountDue:
+          $ref: '#/components/schemas/Money'
+        caseFee:
+          $ref: '#/components/schemas/Money'
+          description: Frais d’étude du dossier, non remboursables (estimés avant le mandat, figés ensuite)
+        commissionSummary:
+          type: string
+        possibleDuplicates:
+          type: array
+          description: Numéros des dossiers ouverts semblables hors du dépôt (R-SD-06), avant la signature
+          items:
+            type: string
+    RecoveryCaseFiling:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - number
+        - source
+        - status
+        - creditor
+        - cases
+        - feeTotal
+        - feesFrozen
+        - feeNotice
+        - mandate
+        - paidAt
+        - walletTransactionId
+        - importId
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        number:
+          type: string
+          description: DG-000012
+        source:
+          type: string
+          description: '`form` (saisie groupée) ou `import` (confirmation d’un import tableur)'
+        status:
+          type: string
+          description: '`draft` (mandat à préparer ou à refaire), `pending_signature`, `awaiting_fee` (mandat signé), `submitted` (frais payés)'
+        creditor:
+          $ref: '#/components/schemas/RecoveryParty'
+        cases:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecoveryFilingCase'
+        feeTotal:
+          $ref: '#/components/schemas/Money'
+          description: Somme des frais d’étude des dossiers, débitée en une fois
+        feesFrozen:
+          type: boolean
+          description: Frais figés au mandat ; sinon estimés selon les règles publiées du jour
+        feeNotice:
+          type: string
+          description: Mention à montrer avec les frais (« Frais d’étude du dossier, non remboursables… »)
+        mandate:
+          oneOf:
+            - $ref: '#/components/schemas/RecoveryMandate'
+            - type: 'null'
+        paidAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        walletTransactionId:
+          type:
+            - string
+            - 'null'
+          description: Débit unique du portefeuille prépayé
+          format: uuid
+        importId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    RecoveryFilingCreated:
+      type: object
+      additionalProperties: false
+      required:
+        - filing
+        - created
+      properties:
+        filing:
+          $ref: '#/components/schemas/RecoveryCaseFiling'
+        created:
+          type: boolean
+          description: false si le dépôt existait déjà avec cette clé (rejeu)
+    RecoveryPrepareFilingMandateRequest:
+      type: object
+      additionalProperties: false
+      required: []
+      properties:
+        duplicatesAcknowledged:
+          type: boolean
+          description: Dossiers semblables signalés confirmés par le créancier
+    RecoveryFilingMandatePrepared:
+      type: object
+      additionalProperties: false
+      required:
+        - filing
+        - documentId
+        - signatureRequestId
+      properties:
+        filing:
+          $ref: '#/components/schemas/RecoveryCaseFiling'
+        documentId:
+          type: string
+          format: uuid
+        signatureRequestId:
+          type: string
+          description: Demande de signature (document) ; un seul code pour tout le dépôt
+          format: uuid
     RecoveryCaseImport:
       type: object
       additionalProperties: false
@@ -40245,6 +40653,12 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RecoveryImportLine'
+        filingIds:
+          type: array
+          description: Dépôts groupés créés à la confirmation (50 dossiers au plus chacun), dans l’ordre des lignes
+          items:
+            type: string
+            format: uuid
         caseIds:
           type: array
           items:
@@ -41773,6 +42187,7 @@ components:
         - label
       properties:
         object:
+          description: '`study_fee` (forfait d’étude) est obsolète : refusé (`RECOVERY_VALIDATION_FAILED`), les frais de dossier sont les frais d’étude du dossier, jamais remboursés.'
           enum:
             - case_fee
             - recovery_commission
@@ -41850,6 +42265,7 @@ components:
           type: string
           format: uuid
         object:
+          description: '`study_fee` : règle d’un forfait d’étude enregistrée avant sa suppression, ignorée.'
           enum:
             - case_fee
             - recovery_commission

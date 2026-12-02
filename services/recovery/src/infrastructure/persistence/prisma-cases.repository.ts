@@ -23,6 +23,7 @@ import {
   json,
   replaceContent,
   SUMMARY_INCLUDE,
+  updateClaimEvidence,
   summaryOfRow,
   type Tx,
   writeChanges,
@@ -136,7 +137,11 @@ export class PrismaCaseRepository implements CaseRepository {
   async save(
     record: RecoveryCaseRecord,
     changes: CaseChanges,
-    options: { content?: boolean; inbox?: { eventId: string; consumer: string } } = {},
+    options: {
+      content?: boolean;
+      claimEvidence?: boolean;
+      inbox?: { eventId: string; consumer: string };
+    } = {},
   ): Promise<SaveOutcome> {
     try {
       return await this.prisma.$transaction(async (tx): Promise<SaveOutcome> => {
@@ -156,6 +161,7 @@ export class PrismaCaseRepository implements CaseRepository {
         // Version changée : la marque de l'inbox est annulée avec le reste (message retraité).
         if (updated.count === 0) throw new StaleCase();
         if (options.content) await replaceContent(tx, record, this.personal);
+        else if (options.claimEvidence) await updateClaimEvidence(tx, record);
         await insertDocuments(tx, record);
         await writeChanges(tx, record.id, changes, () => this.ids.next());
         return 'saved';
@@ -253,19 +259,5 @@ export class PrismaCaseRepository implements CaseRepository {
     return this.listWhere({ status: 'info_requested', infoRequestedAt: { lte: before } }, limit, {
       infoRequestedAt: 'asc',
     });
-  }
-
-  listPendingFeeSettlements(limit: number): Promise<RecoveryCaseRecord[]> {
-    return this.listWhere(
-      {
-        status: 'rejected',
-        OR: [
-          { caseFeeDebitReference: { not: null }, feeRefundedAt: null },
-          { feeRefundedAt: { not: null }, studyFee: { gt: 0 }, studyFeeChargedAt: null },
-        ],
-      },
-      limit,
-      { updatedAt: 'asc' },
-    );
   }
 }

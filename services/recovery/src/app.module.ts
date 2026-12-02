@@ -22,6 +22,7 @@ import {
   AmicableTasksService,
 } from './infrastructure/scheduling/amicable-tasks.service';
 import { FileSpreadsheetReader } from './infrastructure/imports/file-spreadsheet-reader';
+import { PrismaCaseFilingRepository } from './infrastructure/persistence/prisma-case-filings.repository';
 import { PrismaCaseImportRepository } from './infrastructure/persistence/prisma-case-imports.repository';
 import { PrismaCaseQueries } from './infrastructure/persistence/prisma-case-queries';
 import {
@@ -160,6 +161,7 @@ export class AppModule {
         PrismaCaseRepository,
         PrismaCaseQueries,
         PrismaCaseImportRepository,
+        PrismaCaseFilingRepository,
         PrismaCreditorPreferencesStore,
         CaseDeadlinesService,
         { provide: CASE_DEADLINES_INTERVAL_MS, useValue: config.RECOVERY_CASE_DEADLINES_INTERVAL_MS },
@@ -194,6 +196,7 @@ export class AppModule {
             PrismaCaseRepository,
             PrismaCaseQueries,
             PrismaCaseImportRepository,
+            PrismaCaseFilingRepository,
             PrismaCreditorPreferencesStore,
             PrismaAmicableStore,
             PrismaMoneyStore,
@@ -218,6 +221,7 @@ export class AppModule {
             cases: PrismaCaseRepository,
             caseQueries: PrismaCaseQueries,
             imports: PrismaCaseImportRepository,
+            filings: PrismaCaseFilingRepository,
             preferences: PrismaCreditorPreferencesStore,
             amicable: PrismaAmicableStore,
             money: PrismaMoneyStore,
@@ -261,6 +265,7 @@ export class AppModule {
               cases,
               caseQueries,
               imports,
+              filings,
               preferences,
               creditorProfiles: new GrpcCreditorProfiles(identityClient, callerOf('identity')),
               spreadsheets: new FileSpreadsheetReader(fileClient, callerOf('file')),

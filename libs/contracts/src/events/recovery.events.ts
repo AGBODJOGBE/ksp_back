@@ -46,11 +46,12 @@ export interface RecoveryEventPayloads {
     requestedAt: string;
   };
   /**
-   * Irrecevable : frais remboursés au portefeuille, moins le forfait d'étude. `incomplete` : complément
-   * non fourni dans le délai, dossier classé (partie 4.4).
+   * Irrecevable, ou `incomplete` : complément non fourni dans le délai, dossier classé (partie 4.4).
+   * Les frais de dossier sont les frais d'étude du dossier, jamais remboursés (2026-11-25).
    */
   'recovery.case.rejected': RecoveryCaseRef & {
     reason: 'prescribed' | 'illegal' | 'no_evidence' | 'debtor_unreachable' | 'other' | 'incomplete';
+    /** @deprecated Toujours 0 : les frais de dossier ne sont plus remboursés. */
     refundedAmount: RecoveryMoney;
     rejectedAt: string;
   };

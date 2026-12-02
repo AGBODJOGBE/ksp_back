@@ -6,6 +6,7 @@ import {
   type DebtorSessionUse,
 } from '../../application/debtor-access/debtor-access.use-cases';
 import { RECOVERY_USE_CASES, type RecoveryUseCases } from '../../application/use-cases';
+import { RecoveryErrors } from '../../application/shared/errors';
 import { debtorSessionToken } from './debtor-session';
 import {
   caseInputOf,
@@ -14,6 +15,7 @@ import {
   presentCase,
   presentDashboard,
   presentDocument,
+  presentFiling,
   presentImport,
   presentJournal,
   presentOverview,
@@ -80,6 +82,7 @@ export class RecoveryCreditorGrpcController implements recoveryV1.RecoveryCredit
     });
     return {
       caseFee: money(estimate.caseFee),
+      caseFeeNotice: estimate.caseFeeNotice,
       commissionSummary: estimate.commissionSummary,
       stageRates: estimate.stageRates,
       minimumAmountDue: money(estimate.minimumAmountDue),
@@ -120,7 +123,7 @@ export class RecoveryCreditorGrpcController implements recoveryV1.RecoveryCredit
     request: recoveryV1.AddCaseDocumentRequest,
   ): Promise<recoveryV1.AddCaseDocumentResponse> {
     const document = await this.useCases.addCaseDocument.execute(request);
-    return { document: presentDocument(document) };
+    return { document: presentDocument(document, '', document.claimIds) };
   }
 
   async prepareMandate(
@@ -136,6 +139,41 @@ export class RecoveryCreditorGrpcController implements recoveryV1.RecoveryCredit
 
   async payCaseFee(request: recoveryV1.PayCaseFeeRequest): Promise<recoveryV1.PayCaseFeeResponse> {
     return { case: presentCase(await this.useCases.payCaseFee.execute(request)) };
+  }
+
+  // Dépôt groupé (ADR-060, complément du 2026-12-01) : saisie, mandat signé une fois, débit unique.
+
+  async createCaseFiling(
+    request: recoveryV1.CreateCaseFilingRequest,
+  ): Promise<recoveryV1.CreateCaseFilingResponse> {
+    const result = await this.useCases.createCaseFiling.execute({
+      idempotencyKey: request.idempotencyKey,
+      cases: request.cases.map((input, index) => {
+        const data = caseInputOf(input);
+        if (!data) throw RecoveryErrors.invalid(`cases[${index}]`, 'Saisie du dossier obligatoire.');
+        return data;
+      }),
+    });
+    return { filing: presentFiling(result.view), created: result.created };
+  }
+
+  async getCaseFiling(request: recoveryV1.GetCaseFilingRequest): Promise<recoveryV1.GetCaseFilingResponse> {
+    return { filing: presentFiling(await this.useCases.getCaseFiling.execute(request)) };
+  }
+
+  async prepareFilingMandate(
+    request: recoveryV1.PrepareFilingMandateRequest,
+  ): Promise<recoveryV1.PrepareFilingMandateResponse> {
+    const result = await this.useCases.prepareFilingMandate.execute(request);
+    return {
+      filing: presentFiling(result.view),
+      documentId: result.documentId,
+      signatureRequestId: result.signatureRequestId,
+    };
+  }
+
+  async payFilingFee(request: recoveryV1.PayFilingFeeRequest): Promise<recoveryV1.PayFilingFeeResponse> {
+    return { filing: presentFiling(await this.useCases.payFilingFee.execute(request)) };
   }
 
   async listMyCases(request: recoveryV1.ListMyCasesRequest): Promise<recoveryV1.ListMyCasesResponse> {

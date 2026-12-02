@@ -87,7 +87,8 @@ describe('GenerateDocument', () => {
     const { document, signature } = await generate('recovery_mandate', mandate);
     expect(document).toMatchObject({
       template: 'recovery_mandate',
-      templateVersion: 1,
+      // Dernière version : frais d'étude du dossier non remboursables (2026-12-01).
+      templateVersion: 2,
       title: 'Mandat de recouvrement',
       number: 'MAN-2026-000001',
       status: 'draft',

@@ -8,11 +8,10 @@ import {
   type PricingRule,
   type PricingTier,
   publishRule,
-  rejectionRefund,
   resolveRule,
   ruleProblems,
   simulateCommission,
-  studyFee,
+  STUDY_FEE_OBSOLETE,
 } from './pricing';
 
 const NOW = new Date('2026-11-20T10:00:00Z');
@@ -221,18 +220,23 @@ describe('frais de dossier et forfait d’étude', () => {
     expect(caseFee(capped, 1)).toEqual({ amount: 5_000, boundApplied: 'maximum' });
   });
 
-  it('rembourse les frais d’un dossier refusé ou classé, moins le forfait d’étude (4.4)', () => {
-    const study = rule({ kind: 'fixed', fixedAmount: 3_000 }, { object: 'study_fee' });
-    expect(rejectionRefund(study, 10_000)).toEqual({ retained: 3_000, refunded: 7_000 });
-    expect(rejectionRefund(study, 2_000)).toEqual({ retained: 2_000, refunded: 0 });
-    expect(rejectionRefund(null, 10_000)).toEqual({ retained: 0, refunded: 10_000 });
-  });
-
-  it('retient un forfait d’étude, jamais plus que les frais payés (4.4)', () => {
-    const study = rule({ kind: 'fixed', fixedAmount: 3_000 }, { object: 'study_fee' });
-    expect(studyFee(study, 10_000)).toBe(3_000);
-    expect(studyFee(study, 2_000)).toBe(2_000);
-    expect(studyFee(rule({ kind: 'percentage', rateBps: 10 }, { object: 'study_fee' }), 2_000)).toBe(0);
+  it('forfait d’étude supprimé (décision du 2026-11-25) : aucune règle ne se publie ni ne se valide', () => {
+    const study = rule({ kind: 'fixed', fixedAmount: 3_000 }, { object: 'study_fee', status: 'draft' });
+    expect(ruleProblems(study)).toEqual([STUDY_FEE_OBSOLETE]);
+    expect(publishRule(study, [], NOW)).toEqual({
+      ok: false,
+      code: 'RECOVERY_PRICING_RULE_INVALID',
+      reason: STUDY_FEE_OBSOLETE,
+    });
+    const negotiated = {
+      ...study,
+      status: 'pending_approval' as const,
+      target: { offer: 'any' as const, communeKey: null, creditorId: 'c1' },
+    };
+    expect(approveRule(negotiated, 'other-admin', [], NOW)).toMatchObject({
+      ok: false,
+      code: 'RECOVERY_PRICING_RULE_INVALID',
+    });
   });
 });
 
@@ -255,9 +259,7 @@ describe('validation d’une règle (ADR-062, décision 5)', () => {
       kind: 'by_stage',
       stageRates: { amicable: 0, formal_notice: 0, litigation: 0 },
     };
-    expect(ruleProblems(rule(byStage, { object: 'study_fee' }))).toEqual([
-      'mode by_stage impossible pour study_fee',
-    ]);
+    expect(ruleProblems(rule(byStage, { object: 'study_fee' }))).toEqual([STUDY_FEE_OBSOLETE]);
   });
 
   it('refuse des montants, taux, tranches ou bornes incohérents', () => {

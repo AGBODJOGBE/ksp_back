@@ -243,6 +243,57 @@ describe('tarification du recouvrement (ADR-062, lot A côté recouvrement)', ()
     expect(error.code).toBe('AUTH_MFA_REQUIRED');
   });
 
+  it('forfait d’étude supprimé : création, publication et simulation refusées, règle ancienne lisible', async () => {
+    const study = input({
+      object: 'study_fee',
+      mode: 'fixed',
+      fixedAmount: 5_000,
+      stageRates: [],
+      minimum: null,
+      label: 'Forfait d’étude',
+    });
+    const created = await rejection(create(study, 'rule-key-0201'));
+    expect(created).toMatchObject({ code: 'RECOVERY_VALIDATION_FAILED', details: { field: 'object' } });
+    expect((created as unknown as Error).message).toContain('frais d’étude du dossier, jamais remboursés');
+    // Règle enregistrée avant la décision (brouillon) : lisible, jamais publiée ni simulée.
+    const legacy = await create(caseFeeInput(), 'rule-key-0202');
+    deps.rules.rules.get(legacy.rule.id)!.rule.object = 'study_fee';
+    expect(
+      (await asAdmin(() => useCases.getPricingRule.execute({ ruleId: legacy.rule.id }))).rule.object,
+    ).toBe('study_fee');
+    expect(await rejection(publish(legacy.rule.id))).toMatchObject({
+      code: 'RECOVERY_PRICING_RULE_INVALID',
+    });
+    const simulated = await rejection(
+      asStaff(FINANCE_ID, ['finance_officer'], () =>
+        useCases.simulatePricing.execute({
+          ruleId: legacy.rule.id,
+          object: '',
+          offer: '',
+          communeKey: null,
+          creditorId: null,
+          baseAmount: 100_000,
+          stage: '',
+        }),
+      ),
+    );
+    expect(simulated).toMatchObject({ code: 'RECOVERY_VALIDATION_FAILED', details: { field: 'ruleId' } });
+    const byObject = await rejection(
+      asStaff(FINANCE_ID, ['finance_officer'], () =>
+        useCases.simulatePricing.execute({
+          ruleId: '',
+          object: 'study_fee',
+          offer: 'b2b',
+          communeKey: null,
+          creditorId: null,
+          baseAmount: 100_000,
+          stage: '',
+        }),
+      ),
+    );
+    expect(byObject).toMatchObject({ code: 'RECOVERY_VALIDATION_FAILED', details: { field: 'object' } });
+  });
+
   describe('estimation des frais avant l’envoi (EstimateCaseFees, R-TA-03)', () => {
     beforeEach(async () => {
       await publish((await create(input(), 'rule-key-0101')).rule.id);
@@ -254,6 +305,7 @@ describe('tarification du recouvrement (ADR-062, lot A côté recouvrement)', ()
         useCases.estimateCaseFees.execute({ kind: 'b2b', amountDue: 750_000, communeKey: null }),
       );
       expect(estimate).toMatchObject({ caseFee: 25_000, minimumAmountDue: 25_000 });
+      expect(estimate.caseFeeNotice).toContain('Frais d’étude du dossier, non remboursables');
       expect(estimate.commissionSummary).toBe(
         '10 % à l’amiable, 15 % après mise en demeure, 20 % au contentieux ; minimum 5 000 FCFA par dossier',
       );

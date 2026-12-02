@@ -27,7 +27,9 @@ package ksp.document.v1;
 //   recovery_evidence_log          v1  JDP  none      export du journal de preuve d'un dossier       recovery
 //   recovery_statement             v1  REL  none      relevé mensuel d'un dossier au créancier       recovery
 //   recovery_receipt               v1  RCU  none      reçu d'un paiement du débiteur                 recovery
-//   generic                       v1  document de test (titre, paragraphes), désactivé en production
+//   recovery_group_mandate         v1  MAG  required  mandat groupé d'un dépôt de dossiers (50 au
+//                                                     plus), signé une fois par le créancier         recovery
+//   generic                      v1  document de test (titre, paragraphes), désactivé en production
 //
 // Statuts d'un document : "draft" (produit, aucune signature en cours), "pending_signature",
 // "signed", "expired" (la demande de signature a expiré ; une nouvelle peut être faite) ou

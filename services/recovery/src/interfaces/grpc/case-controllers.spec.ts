@@ -31,7 +31,13 @@ const input: recoveryV1.CaseInput = {
     },
   ],
   claims: [
-    { reference: 'PRET-1', amount: xof(200_000), dueDate: '2026-08-31', description: 'Prêt personnel' },
+    {
+      reference: 'PRET-1',
+      amount: xof(200_000),
+      dueDate: '2026-08-31',
+      description: 'Prêt personnel',
+      evidenceFileIds: [],
+    },
   ],
   interests: xof(10_000),
   alreadyPaid: undefined,
@@ -94,6 +100,82 @@ describe('contrôleurs gRPC des dossiers (traductions du contrat)', () => {
     });
     expect(response.case!.mandate).toBeUndefined();
     expect(response.case!.fee).toBeUndefined();
+  });
+
+  it('dépôt groupé : saisie, mandat groupé, débit unique, au format du contrat', async () => {
+    const linked = {
+      ...input,
+      claims: input.claims.map((claim) => ({ ...claim, evidenceFileIds: [FILE_1] })),
+    };
+    const created = await asCreditor(() =>
+      creditor.createCaseFiling({ idempotencyKey: 'filing-key-ctrl-1', cases: [linked] }),
+    );
+    expect(created).toMatchObject({
+      created: true,
+      filing: {
+        number: 'DG-000001',
+        source: 'form',
+        status: 'draft',
+        feeTotal: xof(10_000),
+        feesFrozen: false,
+        mandate: undefined,
+        paidAt: '',
+        walletTransactionId: '',
+        importId: '',
+        cases: [
+          {
+            caseNumber: 'RC-000001',
+            status: 'draft',
+            debtorName: 'Koffi Dossou',
+            amountDue: xof(210_000),
+            caseFee: xof(10_000),
+            possibleDuplicates: [],
+          },
+        ],
+      },
+    });
+    expect(created.filing!.feeNotice).toContain('non remboursables');
+    const filingId = created.filing!.id;
+    const caseId = created.filing!.cases[0]!.caseId;
+    const sheet = await asCreditor(() => creditor.getMyCase({ caseId }));
+    expect(sheet.case).toMatchObject({ filingId, claims: [{ evidenceFileIds: [FILE_1] }] });
+    expect(sheet.case!.documents[0]!.claimIds).toEqual([sheet.case!.claims[0]!.id]);
+    const missing = await rejection(
+      asCreditor(() => creditor.createCaseFiling({ idempotencyKey: 'filing-key-ctrl-2', cases: [input] })),
+    );
+    expect(missing.details.field).toBe('cases[0].claims[0].evidenceFileIds');
+
+    const prepared = await asCreditor(() =>
+      creditor.prepareFilingMandate({ filingId, duplicatesAcknowledged: false }),
+    );
+    expect(prepared.filing).toMatchObject({
+      status: 'pending_signature',
+      feesFrozen: true,
+      mandate: { documentId: prepared.documentId, status: 'pending_signature', signedAt: '' },
+    });
+    await world.useCases.recordFilingSignature.execute({
+      eventId: '0192f1c4-0000-7000-8000-0000000e0f01',
+      documentId: prepared.documentId,
+      template: 'recovery_group_mandate',
+      producerService: 'recovery',
+      subjectType: 'recovery_case_filing',
+      subjectId: filingId,
+      signerUserId: CREDITOR_ID,
+      signedAt: NOW.toISOString(),
+    });
+    world.wallet.balances.set(CREDITOR_ID, 10_000);
+    const paid = await asCreditor(() =>
+      creditor.payFilingFee({ filingId, idempotencyKey: 'pay-filing-ctrl-1' }),
+    );
+    expect(paid.filing).toMatchObject({
+      status: 'submitted',
+      paidAt: NOW.toISOString(),
+      mandate: { status: 'signed' },
+      cases: [{ status: 'under_review' }],
+    });
+    expect(paid.filing!.walletTransactionId).not.toBe('');
+    const again = await asCreditor(() => creditor.getCaseFiling({ filingId }));
+    expect(again.filing!.status).toBe('submitted');
   });
 
   it('montant hors XOF refusé ; liste, journal et fiche du back-office', async () => {
