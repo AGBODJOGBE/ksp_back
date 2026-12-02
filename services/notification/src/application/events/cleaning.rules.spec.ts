@@ -15,6 +15,7 @@ import { EVENT_RULES, LISTENED_EVENTS } from './listened-events';
 
 const CONTEXT: RuleContext = {
   portalBaseUrl: 'https://ksp.bj',
+  proBaseUrl: 'https://pro.ksp.bj',
   timeZone: 'Africa/Porto-Novo',
   cleaningTeamUserIds: [],
   accountsTeamUserIds: [],

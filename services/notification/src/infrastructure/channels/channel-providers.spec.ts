@@ -28,6 +28,7 @@ const PRODUCTION = {
   IDENTITY_TOKEN_URL: 'http://identity:3101/oauth/token',
   SERVICE_CLIENT_SECRET: 'secret-de-notification',
   IDENTITY_GRPC_URL: 'dns:///identity-headless:50051',
+  PRO_BASE_URL: 'https://pro.ksp.bj',
   ...BREVO,
 };
 

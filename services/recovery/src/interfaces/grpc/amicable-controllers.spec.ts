@@ -5,6 +5,7 @@ import {
   type AmicableWorld,
   amicableWorld,
   asAgent,
+  asLegal,
   asSupervisor,
 } from '../../application/testing/amicable-scenarios';
 import { ADMIN_ID, asCreditor, asService, asStaff, rejection } from '../../application/testing/fakes';
@@ -109,6 +110,9 @@ describe('procédure amiable : adaptateurs gRPC (lot R4)', () => {
           answeredAt: '',
           paymentPlan: expect.objectContaining({ id: plan!.id, status: 'pending_creditor' }),
           settlement: undefined,
+          proposedStage: '',
+          skipReason: '',
+          skipNote: '',
         }),
       ],
       nextCursor: '',
@@ -165,6 +169,30 @@ describe('procédure amiable : adaptateurs gRPC (lot R4)', () => {
     );
     expect(simulation).toMatchObject({ total: xof(750_000), withinScale: true, violations: [] });
     expect(simulation.installments).toHaveLength(6);
+  });
+
+  it('saut d’étape soumis au créancier : étape proposée, motif et explication du juriste', async () => {
+    const skip = await rejection(
+      asLegal(world, () =>
+        admin.changeCaseStage({
+          caseId,
+          toStage: 'formal_notice',
+          reason: 'Le débiteur vend ses biens',
+          skipReason: 'asset_flight_risk',
+        }),
+      ),
+    );
+    expect(skip.code).toBe('RECOVERY_CREDITOR_APPROVAL_REQUIRED');
+    const creditor = new RecoveryCreditorGrpcController(world.useCases);
+    const { decisions } = await asCreditor(() => creditor.listMyDecisions({ statuses: [], caseId: '' }));
+    expect(decisions).toEqual([
+      expect.objectContaining({
+        kind: 'stage_skip',
+        proposedStage: 'formal_notice',
+        skipReason: 'asset_flight_risk',
+        skipNote: 'Le débiteur vend ses biens',
+      }),
+    ]);
   });
 
   it('proposition du débiteur : « en attente de validation » dans son espace, contre-proposition du chargé', async () => {

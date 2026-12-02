@@ -502,6 +502,10 @@ export const recoveryQueries = {
     limit: z.coerce.number().int().min(1).max(100).optional(),
     cursor: z.guid().optional(),
   }),
+  recoveryListMyAssignmentCollections: z.object({
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+    cursor: z.guid().optional(),
+  }),
   recoveryAdminOverview: z.object({ communeKey: z.string().max(60).optional() }),
   recoveryAdminWorkQueue: z.object({ day: day.optional() }),
   recoveryAdminListCases: z.object({

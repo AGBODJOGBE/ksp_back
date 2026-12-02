@@ -133,6 +133,13 @@ export const RECOVERY_OPERATIONS: Record<RecoveryOperationId, RecoveryOperation>
     idempotent: true,
     withoutInternalEntries: true,
   },
+  recoveryGetMyCaseDocumentUrl: {
+    client: 'creditor',
+    method: 'getMyCaseDocumentUrl',
+    path: { id: 'caseId', document: 'caseDocumentId' },
+    shape: 'RecoveryDownloadUrl',
+    idempotent: true,
+  },
   recoveryCreateCaseImport: {
     client: 'creditor',
     method: 'createCaseImport',
@@ -355,6 +362,21 @@ export const RECOVERY_OPERATIONS: Record<RecoveryOperationId, RecoveryOperation>
     unwrap: 'payment',
     shape: 'RecoveryOfflinePayment',
   },
+  recoveryListMyAssignmentCollections: {
+    client: 'partner',
+    method: 'listMyAssignmentCollections',
+    path: { id: 'assignmentId' },
+    query: { limit: 'page.limit', cursor: 'page.cursor' },
+    shape: 'RecoveryOfflinePaymentPage',
+    idempotent: true,
+  },
+  recoveryGetAssignmentDocumentUrl: {
+    client: 'partner',
+    method: 'getAssignmentDocumentUrl',
+    path: { id: 'assignmentId', document: 'caseDocumentId' },
+    shape: 'RecoveryDownloadUrl',
+    idempotent: true,
+  },
   recoveryAdminOverview: {
     client: 'admin',
     method: 'getRecoveryOverview',
@@ -402,6 +424,13 @@ export const RECOVERY_OPERATIONS: Record<RecoveryOperationId, RecoveryOperation>
     path: { id: 'caseId' },
     query: { includeInternal: 'includeInternal', limit: 'page.limit', cursor: 'page.cursor' },
     shape: 'RecoveryJournalPage',
+    idempotent: true,
+  },
+  recoveryAdminGetCaseDocumentUrl: {
+    client: 'admin',
+    method: 'getCaseDocumentUrl',
+    path: { id: 'caseId', document: 'caseDocumentId' },
+    shape: 'RecoveryDownloadUrl',
     idempotent: true,
   },
   recoveryAdminAssessCase: {

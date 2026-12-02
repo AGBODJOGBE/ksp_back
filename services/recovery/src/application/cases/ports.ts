@@ -350,6 +350,16 @@ export interface CaseSummaryRecord {
   submittedAt: Date | null;
   infoRequestedAt: Date | null;
   lastActionAt: Date | null;
+  /** État du mandat : pas encore produit, produit et à signer, signé. */
+  mandateStatus: MandateStatus;
+}
+
+export type MandateStatus = 'to_prepare' | 'pending_signature' | 'signed';
+
+/** État du mandat d'un dossier, d'après son document et sa date de signature. */
+export function mandateStatusOf(mandate: Pick<MandateState, 'signedAt'> | null): MandateStatus {
+  if (!mandate) return 'to_prepare';
+  return mandate.signedAt ? 'signed' : 'pending_signature';
 }
 
 export interface CaseListFilter {

@@ -20514,7 +20514,8 @@ paths:
         - Recouvrement
       operationId: recoveryPrepareMandate
       summary: Préparer le mandat et recevoir le code de signature
-      description: 'R-SD-03. Produit le mandat (modèle `recovery_mandate`, dernière version) avec la tarification figée et envoie un code au créancier ; la signature se fait par `POST /api/v1/document/signatures/{id}/sign` avec `signatureRequestId`. À la signature (`document.signature.completed`), le dossier passe `awaiting_fee`. Chaque créance doit être prouvée par une pièce. Un dossier d’un dépôt groupé se signe avec son dépôt (`POST /api/v1/recovery/filings/{id}/mandate`) : `RECOVERY_INVALID_TRANSITION` avec `details.filingId`.'
+      description: |-
+        R-SD-03. Produit le mandat (modèle `recovery_mandate`, dernière version) avec la tarification figée et envoie un code au créancier ; la signature se fait par `POST /api/v1/document/signatures/{id}/sign` avec `signatureRequestId`. À la signature (`document.signature.completed`), le dossier passe `awaiting_fee`. Chaque créance doit être prouvée par une pièce. Dossiers ouverts semblables non confirmés (R-SD-06) : 400 `RECOVERY_VALIDATION_FAILED`, `details.field` = `duplicatesAcknowledged`, `details.duplicates` (numéros) et `details.duplicateCaseIds` (identifiants, dans le même ordre) ; renvoyer avec `duplicatesAcknowledged: true`. Un dossier d’un dépôt groupé se signe avec son dépôt (`POST /api/v1/recovery/filings/{id}/mandate`) : `RECOVERY_INVALID_TRANSITION` avec `details.filingId`.
       x-ksp-grpc: ksp.recovery.v1.RecoveryCreditorService/PrepareMandate
       x-ksp-access: authenticated
       x-ksp-rate-limit: authenticated
@@ -20720,7 +20721,7 @@ paths:
         - Recouvrement
       operationId: recoveryPrepareFilingMandate
       summary: Préparer le mandat groupé et recevoir un seul code de signature
-      description: 'R-SD-03, ADR-060. Tous les dossiers du dépôt doivent être des brouillons complets (chaque créance prouvée par une pièce, montant minimum) ; dossiers semblables à confirmer (`details.duplicates`, détail par dossier dans `details.byCase`). Fige pour chaque dossier sa règle de frais et de commission, produit un seul mandat (modèle `recovery_group_mandate`) qui liste les dossiers et envoie un seul code au créancier ; la signature se fait par `POST /api/v1/document/signatures/{id}/sign` avec `signatureRequestId`. À la signature, tous les dossiers passent `awaiting_fee` et gardent chacun la référence du mandat signé. Un dossier modifié après la préparation rend le mandat à refaire.'
+      description: 'R-SD-03, ADR-060. Tous les dossiers du dépôt doivent être des brouillons complets (chaque créance prouvée par une pièce, montant minimum) ; dossiers semblables à confirmer (`details.duplicates` et `details.duplicateCaseIds`, détail par dossier dans `details.byCase`). Fige pour chaque dossier sa règle de frais et de commission, produit un seul mandat (modèle `recovery_group_mandate`) qui liste les dossiers et envoie un seul code au créancier ; la signature se fait par `POST /api/v1/document/signatures/{id}/sign` avec `signatureRequestId`. À la signature, tous les dossiers passent `awaiting_fee` et gardent chacun la référence du mandat signé. Un dossier modifié après la préparation rend le mandat à refaire.'
       x-ksp-grpc: ksp.recovery.v1.RecoveryCreditorService/PrepareFilingMandate
       x-ksp-access: authenticated
       x-ksp-rate-limit: authenticated
@@ -20833,6 +20834,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryJournalPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/recovery/cases/{id}/documents/{document}/download-url:
+    get:
+      tags:
+        - Recouvrement
+      operationId: recoveryGetMyCaseDocumentUrl
+      summary: Lire une pièce de mon dossier
+      description: |-
+        Adresse de lecture de courte durée d’une pièce du dossier (`documents[]` de la fiche) : justificatifs, mandat signé, pièces du débiteur, réponses à une contestation, documents produits (courriers, reçus, attestation). `document` : identifiant de la pièce (`documents[].id`), ou celui de son fichier ou document. Seulement les dossiers du contexte actif (compte, ou organisation : un membre lecteur les lit aussi). Chaque téléchargement est tracé.
+
+        Erreurs : `RECOVERY_CASE_NOT_FOUND` (404 : dossier d’un autre créancier, pièce inconnue) ; `RECOVERY_DEPENDENCY_UNAVAILABLE` (503 : file ou document injoignable).
+      x-ksp-grpc: ksp.recovery.v1.RecoveryCreditorService/GetMyCaseDocumentUrl
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RecoveryId'
+        - $ref: '#/components/parameters/RecoveryDocumentId'
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryDownloadUrl'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -21927,7 +21972,7 @@ paths:
         - Recouvrement (débiteur)
       operationId: recoveryCreateDebtorUpload
       summary: Préparer l’envoi d’une pièce
-      description: 'Pièce d’une contestation (PDF, JPEG, PNG, WebP, 10 Mo) : adresse PUT présignée, envoi direct au stockage, puis confirmation. 10 pièces au plus par session.'
+      description: 'Pièce d’une contestation (PDF, JPEG, PNG, WebP, 10 Mo) : adresse PUT présignée, envoi direct au stockage, puis confirmation. 10 pièces au plus par session, 20 au plus par dossier (`RECOVERY_VALIDATION_FAILED`, `details.field` = `fileName`).'
       x-ksp-grpc: ksp.recovery.v1.RecoveryDebtorService/CreateDebtorUpload
       x-ksp-access: public
       x-ksp-rate-limit: recovery_debtor_upload
@@ -22098,11 +22143,17 @@ paths:
         - Recouvrement (partenaire)
       operationId: recoveryListMyAssignments
       summary: Mes dossiers assignés
-      description: R-AR-02. Seulement les dossiers assignés au partenaire connecté.
+      description: |-
+        R-AR-02. Seulement les dossiers assignés au partenaire connecté, en cours par défaut, avec le nom du débiteur principal (`debtorName`) et le reste dû du dossier (`amountDue`).
+
+        Accès : permission `recovery.assignment.perform` (seule condition d’accès), portée par le jeton de la session des sites du partenaire ; rôles par défaut qui la portent : `recovery_bailiff`, `recovery_lawyer`. Sans elle : 403 `GATEWAY_FORBIDDEN`.
+
+        Erreurs : `RECOVERY_VALIDATION_FAILED` (400 : `statuses`, `page.limit`, `page.cursor`).
       x-ksp-grpc: ksp.recovery.v1.RecoveryPartnerService/ListMyAssignments
       x-ksp-access: authenticated
       x-ksp-rate-limit: authenticated
-      x-ksp-roles:
+      x-ksp-permission: recovery.assignment.perform
+      x-ksp-default-roles:
         - recovery_bailiff
         - recovery_lawyer
       security:
@@ -22148,11 +22199,17 @@ paths:
         - Recouvrement (partenaire)
       operationId: recoveryGetMyAssignment
       summary: Dossier transmis
-      description: R-HU-03. Mandat, pièces nécessaires à la mission, échéancier signé, mise en demeure et preuve de remise, journal de preuve, coordonnées du débiteur. Chaque ouverture est tracée.
+      description: |-
+        R-HU-03. Mandat, pièces nécessaires à la mission, échéancier signé, mise en demeure et preuve de remise, journal de preuve, coordonnées du débiteur. Chaque ouverture est tracée. Pièces : seulement celles que le juriste montre au partenaire (`visibleToPartner`), à lire par `GET /api/v1/recovery/partner/assignments/{id}/documents/{document}/download-url`.
+
+        Accès : permission `recovery.assignment.perform` (seule condition d’accès), portée par le jeton de la session des sites du partenaire ; rôles par défaut qui la portent : `recovery_bailiff`, `recovery_lawyer`. Sans elle : 403 `GATEWAY_FORBIDDEN`.
+
+        Erreurs : `RECOVERY_ASSIGNMENT_NOT_FOUND` (404 : assignation inconnue, d’un autre partenaire, retirée, terminée, ou dossier clos ; aucun indice).
       x-ksp-grpc: ksp.recovery.v1.RecoveryPartnerService/GetMyAssignment
       x-ksp-access: authenticated
       x-ksp-rate-limit: authenticated
-      x-ksp-roles:
+      x-ksp-permission: recovery.assignment.perform
+      x-ksp-default-roles:
         - recovery_bailiff
         - recovery_lawyer
       security:
@@ -22189,11 +22246,17 @@ paths:
         - Recouvrement (partenaire)
       operationId: recoveryRecordLegalAct
       summary: Enregistrer un acte
-      description: R-HU-04. Sommation, signification, saisie, audience, décision… avec sa date, son coût et le document ; le créancier et le juriste sont prévenus.
+      description: |-
+        R-HU-04. Sommation, signification, saisie, audience, décision… avec sa date, son coût et le document ; le créancier et le juriste sont prévenus.
+
+        Accès : permission `recovery.assignment.perform` (seule condition d’accès), portée par le jeton de la session des sites du partenaire ; rôles par défaut qui la portent : `recovery_bailiff`, `recovery_lawyer`. Sans elle : 403 `GATEWAY_FORBIDDEN`.
+
+        Erreurs : `RECOVERY_VALIDATION_FAILED` (400 : `type`, `actDate`, `cost`, `fileId`, `note`, `nextStepDate`, `idempotencyKey`) ; `RECOVERY_ASSIGNMENT_NOT_FOUND` (404 : assignation inconnue, d’un autre partenaire, retirée, terminée, ou dossier clos ; aucun indice) ; `RECOVERY_IDEMPOTENCY_KEY_REUSED` (409 : clé déjà utilisée pour un autre acte) ; `RECOVERY_INVALID_TRANSITION` (422 : dossier modifié en même temps, recharger puis réessayer) ; `RECOVERY_DEPENDENCY_UNAVAILABLE` (503 : file injoignable, réessayer avec la même clé).
       x-ksp-grpc: ksp.recovery.v1.RecoveryPartnerService/RecordLegalAct
       x-ksp-access: authenticated
       x-ksp-rate-limit: authenticated
-      x-ksp-roles:
+      x-ksp-permission: recovery.assignment.perform
+      x-ksp-default-roles:
         - recovery_bailiff
         - recovery_lawyer
       security:
@@ -22244,16 +22307,72 @@ paths:
         '504':
           $ref: '#/components/responses/GatewayTimeout'
   /api/v1/recovery/partner/assignments/{id}/collections:
+    get:
+      tags:
+        - Recouvrement (partenaire)
+      operationId: recoveryListMyAssignmentCollections
+      summary: Mes sommes déclarées
+      description: |-
+        R-HU-05. Sommes déclarées par le partenaire pour une assignation en cours, des plus anciennes aux plus récentes : montant, date de réception, date limite du virement à KSP (`transferBy`), état (`pending_approval` en attente de la finance, `approved` imputée, `rejected` avec son motif).
+
+        Accès : permission `recovery.assignment.perform` (seule condition d’accès), portée par le jeton de la session des sites du partenaire ; rôles par défaut qui la portent : `recovery_bailiff`, `recovery_lawyer`. Sans elle : 403 `GATEWAY_FORBIDDEN`.
+
+        Erreurs : `RECOVERY_VALIDATION_FAILED` (400 : `page.limit`, `page.cursor`) ; `RECOVERY_ASSIGNMENT_NOT_FOUND` (404 : assignation inconnue, d’un autre partenaire, retirée, terminée, ou dossier clos ; aucun indice).
+      x-ksp-grpc: ksp.recovery.v1.RecoveryPartnerService/ListMyAssignmentCollections
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: recovery.assignment.perform
+      x-ksp-default-roles:
+        - recovery_bailiff
+        - recovery_lawyer
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RecoveryId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryOfflinePaymentPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
     post:
       tags:
         - Recouvrement (partenaire)
       operationId: recoveryDeclarePartnerCollection
       summary: Déclarer une somme encaissée
-      description: R-HU-05. Somme à virer à KSP sous 5 jours ouvrés ; imputée au dossier après rapprochement et validation par la finance.
+      description: |-
+        R-HU-05. Somme à virer à KSP sous 5 jours ouvrés : la réponse donne la date limite du virement (`transferBy`, jours fériés exclus) ; imputée au dossier après rapprochement et validation par la finance. Les sommes déclarées se relisent par `GET` sur la même adresse.
+
+        Accès : permission `recovery.assignment.perform` (seule condition d’accès), portée par le jeton de la session des sites du partenaire ; rôles par défaut qui la portent : `recovery_bailiff`, `recovery_lawyer`. Sans elle : 403 `GATEWAY_FORBIDDEN`.
+
+        Erreurs : `RECOVERY_VALIDATION_FAILED` (400 : `amount`, `receivedOn`, `proofFileId`, `note`, `idempotencyKey`) ; `RECOVERY_ASSIGNMENT_NOT_FOUND` (404 : assignation inconnue, d’un autre partenaire, retirée, terminée, ou dossier clos ; aucun indice) ; `RECOVERY_IDEMPOTENCY_KEY_REUSED` (409 : clé déjà utilisée pour une autre somme) ; `RECOVERY_PAYMENT_AMOUNT_INVALID` (422 : au-delà du reste dû, `details.due`) ; `RECOVERY_CASE_SUSPENDED` (422 : dossier suspendu par une contestation) ; `RECOVERY_INVALID_TRANSITION` (422 : dossier qui ne reçoit pas de paiement).
       x-ksp-grpc: ksp.recovery.v1.RecoveryPartnerService/DeclarePartnerCollection
       x-ksp-access: authenticated
       x-ksp-rate-limit: authenticated
-      x-ksp-roles:
+      x-ksp-permission: recovery.assignment.perform
+      x-ksp-default-roles:
         - recovery_bailiff
         - recovery_lawyer
       security:
@@ -22294,6 +22413,56 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/recovery/partner/assignments/{id}/documents/{document}/download-url:
+    get:
+      tags:
+        - Recouvrement (partenaire)
+      operationId: recoveryGetAssignmentDocumentUrl
+      summary: Lire une pièce de la mission
+      description: |-
+        R-AR-02. Adresse de lecture de courte durée d’une pièce montrée au partenaire par le juriste (`visibleToPartner`), sur une assignation à lui encore en cours. `document` : identifiant de la pièce (`documents[].id` du dossier transmis), ou celui de son fichier ou document. Chaque téléchargement est tracé.
+
+        Accès : permission `recovery.assignment.perform` (seule condition d’accès), portée par le jeton de la session des sites du partenaire ; rôles par défaut qui la portent : `recovery_bailiff`, `recovery_lawyer`. Sans elle : 403 `GATEWAY_FORBIDDEN`.
+
+        Erreurs : `RECOVERY_ASSIGNMENT_NOT_FOUND` (404 : assignation inconnue, d’un autre partenaire, retirée, terminée, ou dossier clos ; aucun indice) ; `RECOVERY_CASE_NOT_FOUND` (404 : pièce inconnue ou cachée au partenaire, sans distinction) ; `RECOVERY_DEPENDENCY_UNAVAILABLE` (503 : file ou document injoignable).
+      x-ksp-grpc: ksp.recovery.v1.RecoveryPartnerService/GetAssignmentDocumentUrl
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-permission: recovery.assignment.perform
+      x-ksp-default-roles:
+        - recovery_bailiff
+        - recovery_lawyer
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RecoveryId'
+        - $ref: '#/components/parameters/RecoveryDocumentId'
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryDownloadUrl'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -22611,6 +22780,58 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryJournalPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/recovery/cases/{id}/documents/{document}/download-url:
+    get:
+      tags:
+        - Recouvrement (back-office)
+      operationId: recoveryAdminGetCaseDocumentUrl
+      summary: Lire une pièce du dossier
+      description: |-
+        Adresse de lecture de courte durée d’une pièce du dossier (justificatifs, mandat signé, pièces du débiteur et du partenaire, réponses à une contestation, documents produits). `document` : identifiant de la pièce (`documents[].id`), ou celui de son fichier ou document. Un chargé seul ne lit que les pièces de ses dossiers. Chaque téléchargement est tracé.
+
+        Erreurs : `RECOVERY_CASE_NOT_FOUND` (404 : dossier hors périmètre, pièce inconnue) ; `RECOVERY_DEPENDENCY_UNAVAILABLE` (503 : file ou document injoignable).
+      x-ksp-grpc: ksp.recovery.v1.RecoveryAdminService/GetCaseDocumentUrl
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-roles:
+        - recovery_agent
+        - recovery_supervisor
+        - legal_officer
+        - recovery_admin
+        - super_admin
+        - finance_officer
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RecoveryId'
+        - $ref: '#/components/parameters/RecoveryDocumentId'
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryDownloadUrl'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -25461,7 +25682,7 @@ components:
       name: cursor
       in: query
       required: false
-      description: Valeur `nextCursor` de la page précédente.
+      description: Valeur `nextCursor` de la page précédente (identifiant de son dernier élément).
       schema:
         type: string
         format: uuid
@@ -39505,6 +39726,8 @@ components:
         - withdrawalReason
         - acts
         - lastUpdateAt
+        - debtorName
+        - amountDue
       properties:
         id:
           type: string
@@ -39542,6 +39765,16 @@ components:
             - string
             - 'null'
           format: date-time
+        debtorName:
+          type:
+            - string
+            - 'null'
+          description: 'Liste des missions du partenaire (`GET /api/v1/recovery/partner/assignments`) : nom affiché du débiteur principal ; null ailleurs.'
+        amountDue:
+          oneOf:
+            - $ref: '#/components/schemas/Money'
+            - type: 'null'
+          description: 'Liste des missions du partenaire : reste dû du dossier ; null ailleurs.'
     RecoveryProvision:
       type: object
       additionalProperties: false
@@ -39998,6 +40231,7 @@ components:
         - nextDeadline
         - lastActionAt
         - createdAt
+        - mandateStatus
       properties:
         id:
           type: string
@@ -40059,6 +40293,12 @@ components:
         createdAt:
           type: string
           format: date-time
+        mandateStatus:
+          enum:
+            - to_prepare
+            - pending_signature
+            - signed
+          description: 'État du mandat, pour savoir ce qu’il reste à faire : à préparer (`to_prepare`, pas encore produit), à signer (`pending_signature`), signé (`signed`).'
     RecoveryCasePage:
       type: object
       additionalProperties: false
@@ -40237,6 +40477,9 @@ components:
         - feeQuote
         - dispute
         - answeredAt
+        - proposedStage
+        - skipReason
+        - skipNote
       properties:
         id:
           type: string
@@ -40289,6 +40532,27 @@ components:
             - string
             - 'null'
           format: date-time
+        proposedStage:
+          enum:
+            - notice
+            - payment_plan
+            - amicable
+            - formal_notice
+            - bailiff
+            - litigation
+            - null
+          description: 'Saut d’étape (`stage_skip`, R-PR-03) : étape proposée au créancier ; null pour les autres décisions.'
+        skipReason:
+          enum:
+            - prescription_near
+            - asset_flight_risk
+            - null
+          description: 'Saut d’étape : motif (prescription proche, risque de disparition des biens) ; null sinon.'
+        skipNote:
+          type:
+            - string
+            - 'null'
+          description: 'Saut d’étape : explication du juriste ; null sinon.'
     RecoveryDecisionPage:
       type: object
       additionalProperties: false
@@ -41567,6 +41831,7 @@ components:
         - collectionId
         - createdAt
         - partnerAssignmentId
+        - transferBy
       properties:
         id:
           type: string
@@ -41623,6 +41888,12 @@ components:
             - string
             - 'null'
           format: uuid
+        transferBy:
+          type:
+            - string
+            - 'null'
+          format: date
+          description: 'Somme déclarée par un partenaire (`source` = `partner`) : date limite de son virement à KSP, 5 jours ouvrés après la déclaration (R-HU-05) ; null pour les autres sources.'
     RecoveryAgentPerformance:
       type: object
       additionalProperties: false

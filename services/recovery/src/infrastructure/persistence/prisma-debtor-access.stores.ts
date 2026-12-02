@@ -188,6 +188,7 @@ export class PrismaDebtorAccessStore implements DebtorAccessStore {
       accessId: row.accessId,
       caseId: row.access.caseId,
       debtorId: row.access.debtorId,
+      createdAt: row.createdAt,
       expiresAt: row.expiresAt,
       revokedAt: row.revokedAt,
       accessRevokedAt: row.access.revokedAt,

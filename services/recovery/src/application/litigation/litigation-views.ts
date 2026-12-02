@@ -53,6 +53,10 @@ export interface AssignmentView {
   caseNumber: string;
   partner: PartnerRef | null;
   acts: LegalActRecord[];
+  /** Liste du partenaire (ListMyAssignments) : nom affiché du débiteur principal, déchiffré. */
+  debtorName?: string;
+  /** Liste du partenaire : reste dû du dossier. */
+  amountDue?: number;
 }
 
 export async function assignmentViews(

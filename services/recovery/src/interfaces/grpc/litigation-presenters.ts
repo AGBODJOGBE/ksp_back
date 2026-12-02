@@ -68,6 +68,8 @@ export function presentAssignment(view: AssignmentView): recoveryV1.PartnerAssig
     withdrawalReason: assignment.withdrawReason ?? '',
     acts: view.acts.map(presentAct),
     lastUpdateAt: iso(assignment.lastUpdateAt),
+    debtorName: view.debtorName ?? '',
+    amountDue: view.amountDue === undefined ? undefined : money(view.amountDue),
   };
 }
 

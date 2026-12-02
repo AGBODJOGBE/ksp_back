@@ -146,18 +146,21 @@ function ruleFor(
 async function duplicatesByCase(
   deps: CaseDeps,
   aggregate: CaseFilingAggregate,
-): Promise<Map<string, string[]>> {
+): Promise<Map<string, { id: string; number: string }[]>> {
   const own = new Set(aggregate.cases.map((record) => record.id));
-  const result = new Map<string, string[]>();
+  const result = new Map<string, { id: string; number: string }[]>();
   for (const record of aggregate.cases) {
     const similar = await deps.cases.findSimilarOpen(record.creditor, similarityProbe(record), record.id);
     result.set(
       record.id,
-      similar.filter((item) => !own.has(item.id)).map((item) => item.number),
+      similar.filter((item) => !own.has(item.id)).map(({ id, number }) => ({ id, number })),
     );
   }
   return result;
 }
+
+const numbersOf = (similar: readonly { number: string }[] | undefined) =>
+  (similar ?? []).map((item) => item.number);
 
 /**
  * Vue du dépôt : dossiers, frais de chacun (figés au mandat préparé, sinon estimés selon les règles
@@ -185,7 +188,7 @@ export async function filingView(
         due,
         fee: record.fee.amount,
         commissionSummary: record.pricing?.commissionSummary ?? '',
-        duplicates: duplicates?.get(record.id) ?? [],
+        duplicates: numbersOf(duplicates?.get(record.id)),
       };
     }
     const feeRule = ruleFor(feeRules, 'case_fee', record, now);
@@ -195,7 +198,7 @@ export async function filingView(
       due,
       fee: feeRule ? caseFee(feeRule, due).amount : 0,
       commissionSummary: commissionRule ? describeCommission(commissionRule) : '',
-      duplicates: duplicates?.get(record.id) ?? [],
+      duplicates: numbersOf(duplicates?.get(record.id)),
     };
   });
   return {
@@ -413,7 +416,7 @@ export class PrepareFilingMandateUseCase {
         flagged.map((record) => ({
           caseId: record.id,
           caseNumber: record.number,
-          duplicates: duplicates.get(record.id)!,
+          duplicates: numbersOf(duplicates.get(record.id)),
         })),
       );
     }

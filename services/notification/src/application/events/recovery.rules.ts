@@ -20,7 +20,8 @@ import { eventCalendarDate, eventDate } from './rule-dates';
  *
  * Liens « Mon espace KSP » (chemins du portail à valider) : /mon-espace/recouvrement/dossiers/<caseId>,
  * /mon-espace/recouvrement/decisions/<decisionId>, /mon-espace/portefeuille ; pour une organisation,
- * `?organisation=<organizationId>`. Partenaire : /mon-espace/recouvrement/partenaire/<assignmentId>.
+ * `?organisation=<organizationId>`. Partenaire : espace pro (`PRO_BASE_URL`),
+ * /partenaire/dossiers/<assignmentId>.
  */
 
 type Variables = Record<string, string>;
@@ -243,7 +244,8 @@ export const RECOVERY_RULES: { readonly [T in RecoveryEventType]?: EventRule<T> 
       }),
     ];
     if (event.partnerUserId) {
-      const link = `${context.portalBaseUrl}/mon-espace/recouvrement/partenaire/${encodeURIComponent(event.assignmentId)}`;
+      // Espace pro (ksp_pro, F-021) : la mission du partenaire.
+      const link = `${context.proBaseUrl}/partenaire/dossiers/${encodeURIComponent(event.assignmentId)}`;
       intents.push({
         userId: event.partnerUserId,
         templateCode: 'recovery.case_assigned.partner',

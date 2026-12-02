@@ -297,7 +297,11 @@ describe('dossiers du créancier (R2 : UC-RC-01, 03, 04, 05)', () => {
       );
       expect(error).toMatchObject({
         code: 'RECOVERY_VALIDATION_FAILED',
-        details: { field: 'duplicatesAcknowledged', duplicates: [first.view.record.number] },
+        details: {
+          field: 'duplicatesAcknowledged',
+          duplicates: [first.view.record.number],
+          duplicateCaseIds: [first.view.record.id],
+        },
       });
       const empty = caseWorld();
       empty.deps.rules.rules.clear();

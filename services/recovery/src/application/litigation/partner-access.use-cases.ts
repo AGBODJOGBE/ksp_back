@@ -7,6 +7,7 @@ import { optionalText } from '../amicable/amicable-rules';
 import { longDay } from '../amicable/debtor-messages';
 import { UUID } from '../cases/case-input';
 import {
+  amountDue,
   evidenceEntry,
   requireIdempotencyKey,
   requirePage,
@@ -16,6 +17,7 @@ import {
 import { caseView, type CaseView } from '../cases/case-views';
 import { caseSubject } from '../cases/creditor-cases.use-cases';
 import { type CaseDocumentData, noChanges, type RecoveryCaseRecord } from '../cases/ports';
+import { type DocumentUrl, downloadCaseDocument, findCaseDocument } from '../money/document-urls.use-cases';
 import { type OfflinePaymentView, offlinePaymentViews } from '../money/money-views';
 import {
   OfflinePayments,
@@ -97,7 +99,17 @@ export class ListMyAssignmentsUseCase {
     const page = requirePage(input.page);
     if (!caller.partner) return { items: [], nextCursor: null };
     const result = await this.deps.litigation.assignmentsOf(caller.partner.id, statuses, page);
-    return { items: await assignmentViews(this.deps, result.items), nextCursor: result.nextCursor };
+    const [views, summaries] = await Promise.all([
+      assignmentViews(this.deps, result.items),
+      this.deps.amicable.summaries([...new Set(result.items.map((item) => item.caseId))]),
+    ]);
+    // Débiteur principal et reste dû de chaque dossier, pour la liste des missions.
+    const byCase = new Map(summaries.map((summary) => [summary.id, summary]));
+    const items = views.map((view) => {
+      const summary = byCase.get(view.assignment.caseId);
+      return summary ? { ...view, debtorName: summary.debtorName, amountDue: amountDue(summary) } : view;
+    });
+    return { items, nextCursor: result.nextCursor };
   }
 }
 
@@ -355,5 +367,56 @@ export class DeclarePartnerCollectionUseCase {
     }
     const [view] = await offlinePaymentViews(this.deps, [{ ...payment, caseNumber: record.number }]);
     return view!;
+  }
+}
+
+/**
+ * Sommes déclarées par le partenaire pour une assignation en cours (ListMyAssignmentCollections), des
+ * plus anciennes aux plus récentes : montant, date de réception, date limite du virement à KSP et état
+ * (en attente de la finance, validée, refusée avec son motif). Seulement les siennes.
+ */
+export class ListMyAssignmentCollectionsUseCase {
+  constructor(private readonly deps: LitigationDeps) {}
+
+  async execute(input: {
+    assignmentId: string;
+    page?: { limit?: number; cursor?: string };
+  }): Promise<{ items: OfflinePaymentView[]; nextCursor: string | null }> {
+    const caller = await currentPartner(this.deps);
+    const { assignment } = await requireOwnAssignment(this.deps, caller, input.assignmentId);
+    const page = requirePage(input.page);
+    const result = await this.deps.money.listOfflinePayments(
+      {
+        statuses: ['pending_approval', 'approved', 'rejected'],
+        caseId: assignment.caseId,
+        assignedAgentId: null,
+        assignmentId: assignment.id,
+      },
+      page,
+    );
+    const own = result.items.filter((payment) => payment.recordedBy === caller.userId);
+    return { items: await offlinePaymentViews(this.deps, own), nextCursor: result.nextCursor };
+  }
+}
+
+/**
+ * Pièce montrée au partenaire (GetAssignmentDocumentUrl, R-AR-02) : seulement celles que le juriste lui
+ * rend visibles, sur une assignation à lui encore en cours. Pièce cachée ou inconnue :
+ * RECOVERY_CASE_NOT_FOUND, comme une pièce qui n'existe pas (aucun indice). Tracé à l'audit.
+ */
+export class GetAssignmentDocumentUrlUseCase {
+  constructor(private readonly deps: LitigationDeps) {}
+
+  async execute(input: { assignmentId: string; caseDocumentId: string }): Promise<DocumentUrl> {
+    const caller = await currentPartner(this.deps);
+    const { record } = await requireOwnAssignment(this.deps, caller, input.assignmentId);
+    const document = findCaseDocument(record, input.caseDocumentId, (shown) => shown.visibleToPartner);
+    if (!document) throw LitigationErrors.documentNotFound();
+    return downloadCaseDocument(this.deps, {
+      actorId: caller.userId,
+      action: 'partner.document_downloaded',
+      record,
+      document,
+    });
   }
 }

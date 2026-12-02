@@ -362,6 +362,60 @@ describeWithDatabase('contentieux (PostgreSQL)', () => {
       }),
     );
     expect(declared.payment).toMatchObject({ source: 'partner', status: 'pending_approval', partnerId });
+    // Date limite du virement (5 jours ouvrés), sommes relues pour la mission, page suivante par identifiant.
+    expect(declared.transferBy).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const second = await asPartner(BAILIFF_USER_ID, () =>
+      w.useCases.declarePartnerCollection.execute({
+        assignmentId: assignment.assignment.id,
+        idempotencyKey: 'collect-int-2',
+        amount: 5_000,
+        receivedOn: '2026-12-07',
+        proofFileId: '',
+        note: '',
+      }),
+    );
+    const readCollections = (page?: { limit: number; cursor?: string }) =>
+      asPartner(BAILIFF_USER_ID, () =>
+        w.useCases.listMyAssignmentCollections.execute({
+          assignmentId: assignment.assignment.id,
+          ...(page ? { page } : {}),
+        }),
+      );
+    // Même instant (horloge fixe) : l'ordre suit l'identifiant ; les deux pages couvrent tout, sans doublon.
+    const page1 = await readCollections({ limit: 1 });
+    expect(page1.items).toHaveLength(1);
+    expect(page1.nextCursor).toBe(page1.items[0]!.payment.id);
+    const page2 = await readCollections({ limit: 1, cursor: page1.nextCursor! });
+    expect(page2.nextCursor).toBeNull();
+    expect([...page1.items, ...page2.items].map((view) => view.payment.id).sort()).toEqual(
+      [declared.payment.id, second.payment.id].sort(),
+    );
+    expect(page2.items[0]!.transferBy).toBe(declared.transferBy);
+
+    // Pièces : montrée au partenaire, lisible ; cachée par le juriste, introuvable.
+    const shown = file.documents.find((document) => document.fileId)!;
+    const download = () =>
+      asPartner(BAILIFF_USER_ID, () =>
+        w.useCases.getAssignmentDocumentUrl.execute({
+          assignmentId: assignment.assignment.id,
+          caseDocumentId: shown.id,
+        }),
+      );
+    expect((await download()).url).toContain(shown.fileId!);
+    await legal(w, () =>
+      w.useCases.setDocumentPartnerVisibility.execute({ caseId, caseDocumentId: shown.id, visible: false }),
+    );
+    await expect(download()).rejects.toMatchObject({ code: 'RECOVERY_CASE_NOT_FOUND' });
+    await legal(w, () =>
+      w.useCases.setDocumentPartnerVisibility.execute({ caseId, caseDocumentId: shown.id, visible: true }),
+    );
+    const assignments = await asPartner(BAILIFF_USER_ID, () =>
+      w.useCases.listMyAssignments.execute({ statuses: [] }),
+    );
+    expect(assignments.items[0]).toMatchObject({
+      debtorName: 'SARL Bénin Négoce',
+      amountDue: expect.any(Number),
+    });
 
     // Journal de preuve exporté, sans entrées internes, ajouté aux pièces.
     const exported = await legal(w, () =>

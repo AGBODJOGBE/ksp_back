@@ -347,6 +347,8 @@ export interface DebtorSessionScope {
   debtorId: string;
   accessId: string;
   sessionId: string;
+  /** Ouverture de la session : les pièces envoyées depuis se comptent par session (10 au plus). */
+  startedAt: Date;
   expiresAt: Date;
   /** Dossier clos depuis moins de N jours : lecture de ses documents seulement. */
   readOnly: boolean;
@@ -405,6 +407,7 @@ export class ResolveDebtorSessionUseCase {
       debtorId: session.debtorId,
       accessId: session.accessId,
       sessionId: session.id,
+      startedAt: session.createdAt,
       expiresAt: session.expiresAt,
       readOnly: mode === 'read_only',
     };

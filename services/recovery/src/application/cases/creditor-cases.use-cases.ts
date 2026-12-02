@@ -618,9 +618,7 @@ export class PrepareMandateUseCase {
       similarityProbe(record),
       record.id,
     );
-    if (similar.length > 0 && !input.duplicatesAcknowledged) {
-      throw duplicatesError(similar.map((item) => item.number));
-    }
+    if (similar.length > 0 && !input.duplicatesAcknowledged) throw duplicatesError(similar);
     const feeRule = await applicableRule(this.deps.rules, 'case_fee', record, now);
     if (!feeRule) throw RecoveryErrors.noApplicableRule('case_fee');
     const commissionRule = await applicableRule(this.deps.rules, 'recovery_commission', record, now);
@@ -686,19 +684,22 @@ export class PrepareMandateUseCase {
 }
 
 /**
- * Dossiers semblables non confirmés (R-SD-06) : leurs numéros, pour les montrer au créancier ; pour
- * un dépôt groupé, aussi le détail par dossier du dépôt (`byCase`).
+ * Dossiers semblables non confirmés (R-SD-06) : leurs numéros (`duplicates`) et leurs identifiants
+ * (`duplicateCaseIds`, dans le même ordre), sans doublon, pour les montrer au créancier et ouvrir leur
+ * fiche ; pour un dépôt groupé, aussi le détail par dossier du dépôt (`byCase`).
  */
 export function duplicatesError(
-  numbers: readonly string[],
+  similar: readonly { id: string; number: string }[],
   byCase?: readonly { caseId: string; caseNumber: string; duplicates: readonly string[] }[],
 ): AppError {
+  const unique = [...new Map(similar.map((item) => [item.id, item])).values()];
   return AppError.invalid(
     'RECOVERY_VALIDATION_FAILED',
     'Des dossiers semblables sont déjà ouverts : confirmez-les avant de préparer le mandat.',
     {
       field: 'duplicatesAcknowledged',
-      duplicates: [...new Set(numbers)],
+      duplicates: unique.map((item) => item.number),
+      duplicateCaseIds: unique.map((item) => item.id),
       ...(byCase ? { byCase: byCase.map((item) => ({ ...item, duplicates: [...item.duplicates] })) } : {}),
     },
   );

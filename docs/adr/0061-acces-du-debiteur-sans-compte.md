@@ -51,7 +51,7 @@ sans compte existent déjà dans le service qui possède l'objet : le lien de pa
    (signature par le lien de `document` envoyé à son téléphone : la signature vaut reconnaissance de
    dette), contestation avec pièces (envoi par adresse présignée de `file`, finalité
    `recovery_evidence`, déclarée par `recovery` pour le compte du débiteur, 10 pièces au plus par
-   session), demande de rappel dans les plages de contact, lecture de ses documents par une adresse
+   session, comptées depuis l'ouverture de la session, et 20 au plus par dossier), demande de rappel dans les plages de contact, lecture de ses documents par une adresse
    de courte durée.
 9. **Premier message** (R-DB-02) : qui contacte, pour le compte de qui, pourquoi, comment contester,
    et l'information sur le traitement de ses données ; envoyé par `notification` avec le téléphone ou

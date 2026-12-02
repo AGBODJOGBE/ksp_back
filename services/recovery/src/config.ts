@@ -73,6 +73,11 @@ export const configSchema = baseServiceConfigSchema
     /** Intervalle de la tâche du contentieux (lot R5) : 10 minutes ; 0 : désactivée. */
     RECOVERY_LITIGATION_INTERVAL_MS: z.coerce.number().int().min(0).default(600_000),
     /**
+     * Déclaration du catalogue des permissions à identity au démarrage (ADR-057) : attente avant le
+     * deuxième essai, en ms, doublée à chaque échec (10 minutes au plus) ; 0 = déclaration désactivée.
+     */
+    RECOVERY_CATALOG_REGISTRATION_RETRY_MS: z.coerce.number().int().min(0).max(600_000).default(5_000),
+    /**
      * Ordre des canaux des messages automatiques au débiteur, premier contact compris : « email »,
      * « whatsapp », ou les deux séparés par une virgule. Le premier dont la coordonnée est connue sert,
      * notification prend l'autre en repli. La place de WhatsApp au premier contact reste à trancher

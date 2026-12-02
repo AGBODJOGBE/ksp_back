@@ -27,6 +27,14 @@ export const ROLES = {
 
 export type RecoveryRole = (typeof ROLES)[keyof typeof ROLES];
 
+/**
+ * Permission de terrain des huissiers et avocats partenaires (ADR-057, ADR-060 décision 13) :
+ * cochée pour les rôles `recovery_bailiff` et `recovery_lawyer` par le catalogue du service
+ * (permission-catalog.ts), écrite par identity dans les permissions du jeton de leur session des
+ * sites. Exigée par la gateway sur /api/v1/recovery/partner/*, revérifiée ici.
+ */
+export const PARTNER_PERMISSION = 'recovery.assignment.perform';
+
 /** Double authentification de la session back-office en cours (12 heures). */
 export const BACKOFFICE_MFA_SECONDS = 12 * 3600;
 /** Actions sensibles : publier une règle tarifaire, modifier les réglages (moins de 10 minutes). */

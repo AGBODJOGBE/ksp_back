@@ -183,14 +183,14 @@ qu'un jeton inconnu). Aucune donnée personnelle du payeur sur les routes publiq
 
 ## Routes du recouvrement (ADR-060 à 062)
 
-85 routes vers `recovery` (`RECOVERY_GRPC_URL`, `localhost:50060` par défaut), déclarées dans `src/domain/routing/recovery-routes.ts` :
+91 routes vers `recovery` (`RECOVERY_GRPC_URL`, `localhost:50060` par défaut), déclarées dans `src/domain/routing/recovery-routes.ts` :
 
 | Route                                                    | Appel gRPC                  | Accès                                                       |
 | -------------------------------------------------------- | --------------------------- | ----------------------------------------------------------- |
 | `/api/v1/recovery/…` (dossiers, import, décisions…)      | `RecoveryCreditorService/…` | connecté (créancier ; périmètre vérifié par recovery)       |
 | `/api/v1/recovery/debtor/access/{token}[/code, /verify]` | `RecoveryDebtorService/…`   | public, 30 / 3 / 10 par minute et par IP                    |
 | `/api/v1/recovery/debtor/…` (en-tête `X-Debtor-Session`) | `RecoveryDebtorService/…`   | public, 60 par IP (paiement 5, pièces 10)                   |
-| `/api/v1/recovery/partner/…`                             | `RecoveryPartnerService/…`  | `recovery_bailiff`, `recovery_lawyer`                       |
+| `/api/v1/recovery/partner/…`                             | `RecoveryPartnerService/…`  | permission `recovery.assignment.perform` (ADR-057)          |
 | `/api/v1/admin/recovery/…`                               | `RecoveryAdminService/…`    | rôles du recouvrement ou de la finance selon la route + MFA |
 
 Chaque route est traduite par sa ligne de `recovery-operations.ts` (paramètres, corps, clé d'idempotence) et

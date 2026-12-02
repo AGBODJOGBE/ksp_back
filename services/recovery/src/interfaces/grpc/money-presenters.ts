@@ -101,6 +101,7 @@ export function presentOfflinePayment(view: OfflinePaymentView): recoveryV1.Offl
     collectionId: payment.collectionId ?? '',
     createdAt: iso(payment.createdAt),
     partnerAssignmentId: payment.assignmentId ?? '',
+    transferBy: view.transferBy ?? '',
   };
 }
 

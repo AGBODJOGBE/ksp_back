@@ -211,6 +211,15 @@ export class RecoveryCreditorGrpcController implements recoveryV1.RecoveryCredit
     return { entries: presentJournal(view), nextCursor: view.nextCursor ?? '' };
   }
 
+  async getMyCaseDocumentUrl(
+    request: recoveryV1.GetMyCaseDocumentUrlRequest,
+  ): Promise<recoveryV1.GetMyCaseDocumentUrlResponse> {
+    return this.useCases.getMyCaseDocumentUrl.execute({
+      caseId: request.caseId,
+      caseDocumentId: request.caseDocumentId,
+    });
+  }
+
   async createCaseImport(
     request: recoveryV1.CreateCaseImportRequest,
   ): Promise<recoveryV1.CreateCaseImportResponse> {
@@ -464,10 +473,11 @@ export class RecoveryDebtorGrpcController implements recoveryV1.RecoveryDebtorSe
     request: recoveryV1.CreateDebtorUploadRequest,
     metadata?: Metadata,
   ): Promise<recoveryV1.CreateDebtorUploadResponse> {
-    const { caseId, debtorId } = await this.debtorSession(metadata);
+    const { caseId, debtorId, startedAt } = await this.debtorSession(metadata);
     const slot = await this.useCases.createDebtorUpload.execute({
       caseId,
       debtorId,
+      sessionStartedAt: startedAt,
       fileName: request.fileName,
       contentType: request.contentType,
       sizeBytes: request.sizeBytes,
@@ -578,6 +588,25 @@ export class RecoveryPartnerGrpcController implements recoveryV1.RecoveryPartner
     });
     return { payment: presentOfflinePayment(view) };
   }
+
+  async listMyAssignmentCollections(
+    request: recoveryV1.ListMyAssignmentCollectionsRequest,
+  ): Promise<recoveryV1.ListMyAssignmentCollectionsResponse> {
+    const result = await this.useCases.listMyAssignmentCollections.execute({
+      assignmentId: request.assignmentId,
+      ...(request.page ? { page: request.page } : {}),
+    });
+    return { payments: result.items.map(presentOfflinePayment), nextCursor: result.nextCursor ?? '' };
+  }
+
+  async getAssignmentDocumentUrl(
+    request: recoveryV1.GetAssignmentDocumentUrlRequest,
+  ): Promise<recoveryV1.GetAssignmentDocumentUrlResponse> {
+    return this.useCases.getAssignmentDocumentUrl.execute({
+      assignmentId: request.assignmentId,
+      caseDocumentId: request.caseDocumentId,
+    });
+  }
 }
 
 @Controller()
@@ -641,6 +670,15 @@ export class RecoveryAdminGrpcController implements recoveryV1.RecoveryAdminServ
       ...(request.page ? { page: request.page } : {}),
     });
     return { entries: presentJournal(view), nextCursor: view.nextCursor ?? '' };
+  }
+
+  async getCaseDocumentUrl(
+    request: recoveryV1.GetCaseDocumentUrlRequest,
+  ): Promise<recoveryV1.GetCaseDocumentUrlResponse> {
+    return this.useCases.getCaseDocumentUrl.execute({
+      caseId: request.caseId,
+      caseDocumentId: request.caseDocumentId,
+    });
   }
 
   async assessCase(request: recoveryV1.AssessCaseRequest): Promise<recoveryV1.AssessCaseResponse> {

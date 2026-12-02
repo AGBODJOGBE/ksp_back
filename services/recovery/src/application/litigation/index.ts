@@ -7,7 +7,9 @@ import { type LitigationDeps } from './litigation.ports';
 import { WatchLitigationUseCase } from './litigation-tasks.use-case';
 import {
   DeclarePartnerCollectionUseCase,
+  GetAssignmentDocumentUrlUseCase,
   GetMyAssignmentUseCase,
+  ListMyAssignmentCollectionsUseCase,
   ListMyAssignmentsUseCase,
   RecordLegalActUseCase,
 } from './partner-access.use-cases';
@@ -49,6 +51,8 @@ export function createLitigationUseCases(deps: LitigationDeps) {
     getMyAssignment: new GetMyAssignmentUseCase(deps),
     recordLegalAct: new RecordLegalActUseCase(deps),
     declarePartnerCollection: new DeclarePartnerCollectionUseCase(deps),
+    listMyAssignmentCollections: new ListMyAssignmentCollectionsUseCase(deps),
+    getAssignmentDocumentUrl: new GetAssignmentDocumentUrlUseCase(deps),
     watchLitigation: new WatchLitigationUseCase(deps),
   };
 }

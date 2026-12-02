@@ -13,6 +13,10 @@ import { Money } from "../../common/v1/money";
 export interface Page {
   /** 20 par défaut, 100 au plus. */
   limit: number;
+  /**
+   * next_cursor de la page précédente : identifiant (UUID) de son dernier élément, d'où l'ordre de
+   * la liste reprend. Vide : première page ; autre chose qu'un UUID : RECOVERY_VALIDATION_FAILED.
+   */
   cursor: string;
 }
 
@@ -355,6 +359,12 @@ export interface PartnerAssignment {
   withdrawalReason: string;
   acts: LegalAct[];
   lastUpdateAt: string;
+  /**
+   * Liste des assignations du partenaire (ListMyAssignments) seulement : nom affiché du débiteur
+   * principal et reste dû du dossier ; vides ailleurs.
+   */
+  debtorName: string;
+  amountDue?: Money | undefined;
 }
 
 export interface Provision {
@@ -527,6 +537,11 @@ export interface CaseSummary {
   nextDeadline?: Deadline | undefined;
   lastActionAt: string;
   createdAt: string;
+  /**
+   * État du mandat, pour savoir ce qu'il reste à faire : "to_prepare" (pas encore produit),
+   * "pending_signature" (produit, à signer), "signed".
+   */
+  mandateStatus: string;
 }
 
 export interface JournalEntry {
@@ -579,6 +594,13 @@ export interface Decision {
   feeQuote?: FeeQuote | undefined;
   dispute?: Dispute | undefined;
   answeredAt: string;
+  /**
+   * Saut d'étape ("stage_skip", R-PR-03) : étape proposée (valeurs de RecoveryCase.stage), motif
+   * ("prescription_near" ou "asset_flight_risk") et explication du juriste ; vides sinon.
+   */
+  proposedStage: string;
+  skipReason: string;
+  skipNote: string;
 }
 
 export interface Settlement {
@@ -854,6 +876,17 @@ export interface GetMyCaseResponse {
 export interface ListMyCaseJournalRequest {
   caseId: string;
   page?: Page | undefined;
+}
+
+export interface GetMyCaseDocumentUrlRequest {
+  caseId: string;
+  /** Pièce du dossier : son identifiant (CaseDocument.id), ou celui de son fichier ou document. */
+  caseDocumentId: string;
+}
+
+export interface GetMyCaseDocumentUrlResponse {
+  url: string;
+  expiresAt: string;
 }
 
 export interface ListMyCaseJournalResponse {
@@ -1357,6 +1390,30 @@ export interface DeclarePartnerCollectionResponse {
   payment?: OfflinePayment | undefined;
 }
 
+export interface ListMyAssignmentCollectionsRequest {
+  assignmentId: string;
+  page?: Page | undefined;
+}
+
+export interface ListMyAssignmentCollectionsResponse {
+  payments: OfflinePayment[];
+  nextCursor: string;
+}
+
+export interface GetAssignmentDocumentUrlRequest {
+  assignmentId: string;
+  /**
+   * Pièce montrée au partenaire : son identifiant (CaseDocument.id), ou celui de son fichier ou
+   * document.
+   */
+  caseDocumentId: string;
+}
+
+export interface GetAssignmentDocumentUrlResponse {
+  url: string;
+  expiresAt: string;
+}
+
 export interface GetRecoveryOverviewRequest {
   /** Zone (clé de commune), facultative. */
   communeKey: string;
@@ -1456,6 +1513,17 @@ export interface ListCaseJournalRequest {
   caseId: string;
   includeInternal: boolean;
   page?: Page | undefined;
+}
+
+export interface GetCaseDocumentUrlRequest {
+  caseId: string;
+  /** Pièce du dossier : son identifiant (CaseDocument.id), ou celui de son fichier ou document. */
+  caseDocumentId: string;
+}
+
+export interface GetCaseDocumentUrlResponse {
+  url: string;
+  expiresAt: string;
 }
 
 export interface ListCaseJournalResponse {
@@ -1756,6 +1824,11 @@ export interface OfflinePayment {
   collectionId: string;
   createdAt: string;
   partnerAssignmentId: string;
+  /**
+   * Somme déclarée par un partenaire ("partner") : date limite "AAAA-MM-JJ" de son virement à KSP
+   * (5 jours ouvrés après la déclaration, R-HU-05) ; vide pour les autres sources.
+   */
+  transferBy: string;
 }
 
 export interface RecordOfflinePaymentRequest {
@@ -2349,6 +2422,17 @@ export interface RecoveryCreditorServiceClient {
 
   listMyCaseJournal(request: ListMyCaseJournalRequest, metadata?: Metadata): Observable<ListMyCaseJournalResponse>;
 
+  /**
+   * Adresse de lecture de courte durée d'une pièce de son dossier (justificatif, mandat, pièce du
+   * débiteur, réponse à une contestation, document produit) : pièce inconnue ou dossier d'un autre
+   * créancier, RECOVERY_CASE_NOT_FOUND. Chaque téléchargement est tracé à l'audit.
+   */
+
+  getMyCaseDocumentUrl(
+    request: GetMyCaseDocumentUrlRequest,
+    metadata?: Metadata,
+  ): Observable<GetMyCaseDocumentUrlResponse>;
+
   /** Import tableur (UC-RC-02) : contrôle ligne par ligne, puis confirmation. */
 
   createCaseImport(request: CreateCaseImportRequest, metadata?: Metadata): Observable<CreateCaseImportResponse>;
@@ -2532,6 +2616,17 @@ export interface RecoveryCreditorServiceController {
     metadata?: Metadata,
   ): Promise<ListMyCaseJournalResponse> | Observable<ListMyCaseJournalResponse> | ListMyCaseJournalResponse;
 
+  /**
+   * Adresse de lecture de courte durée d'une pièce de son dossier (justificatif, mandat, pièce du
+   * débiteur, réponse à une contestation, document produit) : pièce inconnue ou dossier d'un autre
+   * créancier, RECOVERY_CASE_NOT_FOUND. Chaque téléchargement est tracé à l'audit.
+   */
+
+  getMyCaseDocumentUrl(
+    request: GetMyCaseDocumentUrlRequest,
+    metadata?: Metadata,
+  ): Promise<GetMyCaseDocumentUrlResponse> | Observable<GetMyCaseDocumentUrlResponse> | GetMyCaseDocumentUrlResponse;
+
   /** Import tableur (UC-RC-02) : contrôle ligne par ligne, puis confirmation. */
 
   createCaseImport(
@@ -2636,6 +2731,7 @@ export function RecoveryCreditorServiceControllerMethods() {
       "listMyCases",
       "getMyCase",
       "listMyCaseJournal",
+      "getMyCaseDocumentUrl",
       "createCaseImport",
       "getCaseImport",
       "updateCaseImportLine",
@@ -2933,6 +3029,27 @@ export interface RecoveryPartnerServiceClient {
     request: DeclarePartnerCollectionRequest,
     metadata?: Metadata,
   ): Observable<DeclarePartnerCollectionResponse>;
+
+  /**
+   * Sommes qu'il a déclarées pour une assignation en cours, des plus anciennes aux plus récentes,
+   * avec leur date limite de virement à KSP et leur état (en attente, validée, refusée).
+   */
+
+  listMyAssignmentCollections(
+    request: ListMyAssignmentCollectionsRequest,
+    metadata?: Metadata,
+  ): Observable<ListMyAssignmentCollectionsResponse>;
+
+  /**
+   * Adresse de lecture de courte durée d'une pièce montrée au partenaire (R-AR-02) : pièce cachée,
+   * inconnue, ou assignation qui n'est plus la sienne, en cours : RECOVERY_ASSIGNMENT_NOT_FOUND
+   * (aucun indice). Chaque téléchargement est tracé à l'audit.
+   */
+
+  getAssignmentDocumentUrl(
+    request: GetAssignmentDocumentUrlRequest,
+    metadata?: Metadata,
+  ): Observable<GetAssignmentDocumentUrlResponse>;
 }
 
 /** Huissier ou avocat partenaire connecté (partie 8, UC-RC-21). */
@@ -2967,6 +3084,33 @@ export interface RecoveryPartnerServiceController {
     | Promise<DeclarePartnerCollectionResponse>
     | Observable<DeclarePartnerCollectionResponse>
     | DeclarePartnerCollectionResponse;
+
+  /**
+   * Sommes qu'il a déclarées pour une assignation en cours, des plus anciennes aux plus récentes,
+   * avec leur date limite de virement à KSP et leur état (en attente, validée, refusée).
+   */
+
+  listMyAssignmentCollections(
+    request: ListMyAssignmentCollectionsRequest,
+    metadata?: Metadata,
+  ):
+    | Promise<ListMyAssignmentCollectionsResponse>
+    | Observable<ListMyAssignmentCollectionsResponse>
+    | ListMyAssignmentCollectionsResponse;
+
+  /**
+   * Adresse de lecture de courte durée d'une pièce montrée au partenaire (R-AR-02) : pièce cachée,
+   * inconnue, ou assignation qui n'est plus la sienne, en cours : RECOVERY_ASSIGNMENT_NOT_FOUND
+   * (aucun indice). Chaque téléchargement est tracé à l'audit.
+   */
+
+  getAssignmentDocumentUrl(
+    request: GetAssignmentDocumentUrlRequest,
+    metadata?: Metadata,
+  ):
+    | Promise<GetAssignmentDocumentUrlResponse>
+    | Observable<GetAssignmentDocumentUrlResponse>
+    | GetAssignmentDocumentUrlResponse;
 }
 
 export function RecoveryPartnerServiceControllerMethods() {
@@ -2976,6 +3120,8 @@ export function RecoveryPartnerServiceControllerMethods() {
       "getMyAssignment",
       "recordLegalAct",
       "declarePartnerCollection",
+      "listMyAssignmentCollections",
+      "getAssignmentDocumentUrl",
     ];
     for (const method of grpcMethods) {
       const descriptor: any = Reflect.getOwnPropertyDescriptor(constructor.prototype, method);
@@ -3012,6 +3158,13 @@ export interface RecoveryAdminServiceClient {
   /** Journal complet, notes internes comprises. */
 
   listCaseJournal(request: ListCaseJournalRequest, metadata?: Metadata): Observable<ListCaseJournalResponse>;
+
+  /**
+   * Adresse de lecture de courte durée d'une pièce du dossier, pour qui lit le dossier (un chargé :
+   * ses dossiers seulement). Pièce inconnue : RECOVERY_CASE_NOT_FOUND. Tracé à l'audit.
+   */
+
+  getCaseDocumentUrl(request: GetCaseDocumentUrlRequest, metadata?: Metadata): Observable<GetCaseDocumentUrlResponse>;
 
   /** Recevabilité (UC-RC-14) : recevable (avec affectation), complément demandé, irrecevable. */
 
@@ -3247,6 +3400,16 @@ export interface RecoveryAdminServiceController {
     request: ListCaseJournalRequest,
     metadata?: Metadata,
   ): Promise<ListCaseJournalResponse> | Observable<ListCaseJournalResponse> | ListCaseJournalResponse;
+
+  /**
+   * Adresse de lecture de courte durée d'une pièce du dossier, pour qui lit le dossier (un chargé :
+   * ses dossiers seulement). Pièce inconnue : RECOVERY_CASE_NOT_FOUND. Tracé à l'audit.
+   */
+
+  getCaseDocumentUrl(
+    request: GetCaseDocumentUrlRequest,
+    metadata?: Metadata,
+  ): Promise<GetCaseDocumentUrlResponse> | Observable<GetCaseDocumentUrlResponse> | GetCaseDocumentUrlResponse;
 
   /** Recevabilité (UC-RC-14) : recevable (avec affectation), complément demandé, irrecevable. */
 
@@ -3570,6 +3733,7 @@ export function RecoveryAdminServiceControllerMethods() {
       "listCases",
       "getCase",
       "listCaseJournal",
+      "getCaseDocumentUrl",
       "assessCase",
       "assignCase",
       "recordContact",

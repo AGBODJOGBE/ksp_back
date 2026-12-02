@@ -66,6 +66,8 @@ export interface StoredDebtorSession {
   accessId: string;
   caseId: string;
   debtorId: string;
+  /** Ouverture de la session (code vérifié). */
+  createdAt: Date;
   expiresAt: Date;
   revokedAt: Date | null;
   /** Révocation du lien (renouvelé, dossier clos) : ses sessions ne valent plus rien. */

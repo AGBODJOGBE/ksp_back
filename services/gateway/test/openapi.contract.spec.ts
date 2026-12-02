@@ -511,9 +511,13 @@ describe('contrat OpenAPI : réponses réelles de la gateway', () => {
       });
     staffToken = await staff(true);
     staffWithoutMfa = await staff(false);
-    // Huissier partenaire du recouvrement (ADR-060, décision 13).
+    // Huissier partenaire du recouvrement (ADR-060, décision 13) : jeton émis par identity pour un
+    // rôle de terrain, permission dans perms (ADR-057).
     partnerToken = await keys.accessToken({
-      claims: { roles: [{ role: 'recovery_bailiff', scopeType: 'global' }] },
+      claims: {
+        roles: [{ role: 'customer', scopeType: 'personal' }],
+        perms: ['recovery.assignment.perform'],
+      },
     });
   }, 30_000);
 

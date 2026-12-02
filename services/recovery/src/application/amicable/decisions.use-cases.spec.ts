@@ -218,6 +218,16 @@ describe('décisions du créancier et étapes (UC-RC-06, R-PR-03, R-PR-05)', () 
       answer: null,
     });
     expect((await rejection(answer(decisionId, 'approve'))).code).toBe('RECOVERY_INVALID_TRANSITION');
+    // Contrat : 20 pièces au plus par réponse.
+    const many = (count: number) =>
+      Array.from(
+        { length: count },
+        (_, index) => `0192f1c4-0000-7000-8000-0000000fa${String(index).padStart(3, '0')}`,
+      );
+    expect(await rejection(answer(decisionId, 'answer', 'answer-0021', many(21)))).toMatchObject({
+      code: 'RECOVERY_VALIDATION_FAILED',
+      details: { field: 'fileIds' },
+    });
     const answered = await answer(decisionId, 'answer', 'answer-0003', [FILE_3]);
     expect(answered.decision.decision).toMatchObject({
       status: 'answered',

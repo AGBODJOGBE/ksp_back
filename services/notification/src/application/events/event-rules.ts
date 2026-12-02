@@ -57,6 +57,8 @@ export type CleaningStaffPermission =
 export interface RuleContext {
   /** Adresse de « Mon espace KSP », sans barre finale. */
   portalBaseUrl: string;
+  /** Adresse de l'espace pro (huissiers, avocats partenaires), sans barre finale. */
+  proBaseUrl: string;
   /** Fuseau des dates écrites dans les messages. */
   timeZone: string;
   /** Comptes de l'équipe Nettoyage prévenus quand l'événement ne désigne personne (peut être vide). */

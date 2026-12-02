@@ -40,8 +40,10 @@ export interface DebtorScope {
 
 /** Durée de validité d'un lien de paiement demandé par le débiteur. */
 export const PAYMENT_LINK_HOURS = 72;
-/** Pièces qu'un débiteur peut envoyer pour un dossier. */
+/** Pièces qu'un débiteur peut envoyer pour un dossier, en tout. */
 export const MAX_DEBTOR_FILES = 20;
+/** Pièces qu'un débiteur peut envoyer pendant une session (contrat : 10 au plus par session). */
+export const MAX_DEBTOR_FILES_PER_SESSION = 10;
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 /** Horizon d'une demande de rappel. */
 const CALLBACK_HORIZON_DAYS = 30;
@@ -275,7 +277,13 @@ export class CreateDebtorUploadUseCase {
   constructor(private readonly deps: MoneyDeps) {}
 
   async execute(
-    input: DebtorScope & { fileName: string; contentType: string; sizeBytes: number },
+    input: DebtorScope & {
+      /** Ouverture de la session : les pièces envoyées depuis se comptent pour la limite par session. */
+      sessionStartedAt?: Date;
+      fileName: string;
+      contentType: string;
+      sizeBytes: number;
+    },
   ): Promise<UploadSlot> {
     const record = await sessionCase(this.deps, input);
     const fileName = input.fileName?.trim() ?? '';
@@ -289,8 +297,15 @@ export class CreateDebtorUploadUseCase {
     if (!Number.isSafeInteger(size) || size < 1 || size > MAX_UPLOAD_BYTES) {
       throw RecoveryErrors.invalid('sizeBytes', 'Taille de 1 octet à 10 Mo.');
     }
-    const sent = record.documents.filter((document) => document.addedBy.id === input.debtorId).length;
-    if (sent >= MAX_DEBTOR_FILES) {
+    const sent = record.documents.filter((document) => document.addedBy.id === input.debtorId);
+    const startedAt = input.sessionStartedAt;
+    if (
+      startedAt &&
+      sent.filter((document) => document.addedAt >= startedAt).length >= MAX_DEBTOR_FILES_PER_SESSION
+    ) {
+      throw RecoveryErrors.invalid('fileName', `${MAX_DEBTOR_FILES_PER_SESSION} pièces au plus par session.`);
+    }
+    if (sent.length >= MAX_DEBTOR_FILES) {
       throw RecoveryErrors.invalid('fileName', `${MAX_DEBTOR_FILES} pièces au plus par dossier.`);
     }
     return this.deps.debtorUploads.create({ caseId: record.id, fileName, contentType, sizeBytes: size });

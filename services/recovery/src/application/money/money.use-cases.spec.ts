@@ -330,6 +330,25 @@ describe('argent du recouvrement (R3 : UC-RC-11, 22, 28 ; ADR-060 points 4 à 11
         }),
       );
 
+    it('note du paiement direct : 500 caractères au plus (contrat)', async () => {
+      const declareWith = (note: string) =>
+        asCreditor(() =>
+          world.useCases.declareDirectPayment.execute({
+            caseId: record.id,
+            idempotencyKey: 'direct-key-note',
+            amount: 10_000,
+            receivedOn: '2026-11-18',
+            note,
+            proofFileId: '',
+          }),
+        );
+      expect(await rejection(declareWith('n'.repeat(501)))).toMatchObject({
+        code: 'RECOVERY_VALIDATION_FAILED',
+        details: { field: 'note' },
+      });
+      expect((await declareWith('n'.repeat(500))).collection.gross).toBe(10_000);
+    });
+
     it('imputé, commission facturée, rien de crédité ni de reçu', async () => {
       const result = await declare(50_000);
       expect(result.collection).toMatchObject({

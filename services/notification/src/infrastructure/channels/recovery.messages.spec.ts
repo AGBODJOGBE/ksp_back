@@ -10,6 +10,7 @@ import { WHATSAPP_EVENT_TEMPLATES } from './whatsapp-templates';
 
 const CONTEXT: RuleContext = {
   portalBaseUrl: 'https://ksp.bj',
+  proBaseUrl: 'https://pro.ksp.bj',
   timeZone: 'Africa/Porto-Novo',
   cleaningTeamUserIds: [],
   accountsTeamUserIds: [],
@@ -247,9 +248,9 @@ describe('destinataires et liens', () => {
       templateCode: 'recovery.case_assigned.partner',
       variables: {
         case_number: 'RC-000123',
-        link: `https://ksp.bj/mon-espace/recouvrement/partenaire/${ID}`,
+        link: `https://pro.ksp.bj/partenaire/dossiers/${ID}`,
       },
-      link: `https://ksp.bj/mon-espace/recouvrement/partenaire/${ID}`,
+      link: `https://pro.ksp.bj/partenaire/dossiers/${ID}`,
     });
     expect(
       intentsOf('recovery.partner.assigned', {

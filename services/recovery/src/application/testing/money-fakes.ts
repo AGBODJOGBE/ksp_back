@@ -33,11 +33,19 @@ import {
 } from '../ports';
 import { type MemoryCaseRepository, MemoryWallet } from './case-fakes';
 
-/** Page d'une liste en mémoire : curseur = rang du suivant. */
-function paginate<T>(items: readonly T[], page: PageRequest): { items: T[]; nextCursor: string | null } {
-  const start = page.cursor ? Number(page.cursor) : 0;
+/** Page d'une liste en mémoire : curseur = identifiant du dernier élément lu (comme la base). */
+function paginate<T>(
+  items: readonly T[],
+  page: PageRequest,
+  idOf: (item: T) => string,
+): { items: T[]; nextCursor: string | null } {
+  const start = page.cursor ? items.findIndex((item) => idOf(item) === page.cursor) + 1 : 0;
+  if (page.cursor && start === 0) return { items: [], nextCursor: null };
   const slice = items.slice(start, start + page.limit);
-  return { items: slice, nextCursor: start + page.limit < items.length ? String(start + page.limit) : null };
+  return {
+    items: slice,
+    nextCursor: start + page.limit < items.length ? idOf(slice[slice.length - 1]!) : null,
+  };
 }
 
 /**
@@ -221,9 +229,10 @@ export class MemoryMoneyStore implements MoneyStore {
           !filter.assignedAgentId ||
           this.cases.cases.get(p.caseId)?.assignedAgentId === filter.assignedAgentId,
       )
+      .filter((p) => !filter.assignmentId || p.assignmentId === filter.assignmentId)
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
       .map((p) => ({ ...structuredClone(p), caseNumber: this.cases.cases.get(p.caseId)?.number ?? '' }));
-    return paginate(items, page);
+    return paginate(items, page, (p) => p.id);
   }
 
   async refundByKey(recordedBy: string, key: string) {
@@ -264,7 +273,7 @@ export class MemoryMoneyStore implements MoneyStore {
         collection: structuredClone(c),
         caseNumber: this.cases.cases.get(c.caseId)?.number ?? '',
       }));
-    return paginate(items, page);
+    return paginate(items, page, (item) => item.collection.id);
   }
 }
 

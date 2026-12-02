@@ -323,6 +323,49 @@ describeWithDatabase('dossiers du recouvrement (PostgreSQL)', () => {
       ['case.created', 'status_changed'],
     ]);
 
+    // Pages suivantes : curseur = identifiant (UUID) du dernier élément, ordre retrouvé par sa ligne.
+    expect(all.nextCursor).toBe(CASE_B);
+    expect(
+      await queries.list({}, { limit: 1, cursor: '0192f1c4-0000-7000-8000-00000000dead' }),
+    ).toMatchObject({
+      items: [],
+      nextCursor: null,
+      total: 2,
+    });
+    expect((await queries.list({}, page)).items[0]!.mandateStatus).toBe('to_prepare');
+    // Journal : deux entrées à la même date (départagées par l'identifiant), une plus ancienne.
+    const at = new Date(NOW.getTime() + 3_600_000).toISOString();
+    for (const [id, occurredAt] of [
+      ['0192f1c4-0000-7000-8000-0000000e0a01', at],
+      ['0192f1c4-0000-7000-8000-0000000e0a02', at],
+      ['0192f1c4-0000-7000-8000-0000000e0a00', new Date(NOW.getTime() - 3_600_000).toISOString()],
+    ]) {
+      await pool.query(
+        `INSERT INTO evidence_entries (id, case_id, occurred_at, actor_type, action, summary, kind)
+         VALUES ($1, $2, $3, 'system', 'test.entry', 'Entrée de test', 'system')`,
+        [id, CASE_A, occurredAt],
+      );
+    }
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const next = await queries.journal(CASE_A, { includeInternal: true }, { limit: 1, cursor });
+      seen.push(...next.items.map((entry) => entry.id));
+      if (next.nextCursor) expect(next.nextCursor).toBe(next.items[0]!.id);
+      cursor = next.nextCursor;
+    } while (cursor);
+    const ordered = await queries.journal(CASE_A, { includeInternal: true }, { limit: 20, cursor: null });
+    expect(seen).toEqual(ordered.items.map((entry) => entry.id));
+    expect(seen.slice(0, 2)).toEqual([
+      '0192f1c4-0000-7000-8000-0000000e0a02',
+      '0192f1c4-0000-7000-8000-0000000e0a01',
+    ]);
+    expect(seen.at(-1)).toBe('0192f1c4-0000-7000-8000-0000000e0a00');
+    expect(await queries.journal(CASE_A, { includeInternal: true }, { limit: 1, cursor: CASE_B })).toEqual({
+      items: [],
+      nextCursor: null,
+    });
+
     const dashboard = await queries.creditorDashboard({ type: 'user', id: CREDITOR_ID }, '2026-11-20');
     expect(dashboard).toMatchObject({
       entrusted: 650_000,

@@ -399,6 +399,9 @@ interface Effect {
  * revenant au juriste ; devis d'une étape payante : tranché par le contentieux (lot R5, provision et
  * étape). Rejouée avec la même clé, elle rend l'état sans rien refaire.
  */
+/** Pièces jointes à une réponse du créancier : 20 au plus (contrat, RecoveryAnswerDecisionRequest). */
+const MAX_ANSWER_FILES = 20;
+
 export class AnswerDecisionUseCase {
   constructor(private readonly deps: AmicableDeps) {}
 
@@ -433,8 +436,8 @@ export class AnswerDecisionUseCase {
       throw RecoveryErrors.invalid('answer', 'Valeur attendue : approve, reject, answer.');
     }
     const comment = optionalText('comment', input.comment, 2000);
-    if (input.fileIds.length > 10 || input.fileIds.some((id) => !UUID.test(id))) {
-      throw RecoveryErrors.invalid('fileIds', '10 pièces au plus, identifiants valides.');
+    if (input.fileIds.length > MAX_ANSWER_FILES || input.fileIds.some((id) => !UUID.test(id))) {
+      throw RecoveryErrors.invalid('fileIds', `${MAX_ANSWER_FILES} pièces au plus, identifiants valides.`);
     }
     const answered = answerDecision({ ...decision, createdAt: decision.requestedAt }, answer, now);
     if (!answered.ok && answered.code === 'RECOVERY_DECISION_CLOSED')

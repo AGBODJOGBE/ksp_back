@@ -137,7 +137,7 @@ export class DeclareDirectPaymentUseCase {
       receivedAt,
       FIXED_RULES.directPaymentCommissionDays,
     );
-    const note = optionalText('note', input.note, 1000);
+    const note = optionalText('note', input.note, 500);
     const proofFileId = optionalFileId('proofFileId', input.proofFileId);
     const documents: CaseDocumentData[] = [];
     if (proofFileId && !record.documents.some((document) => document.fileId === proofFileId)) {
@@ -253,7 +253,7 @@ export class RecordOverpaymentRefundUseCase {
     const reference = optionalText('reference', input.reference, 100);
     if (!reference)
       throw RecoveryErrors.invalid('reference', 'Référence du virement ou du transfert obligatoire.');
-    const note = optionalText('note', input.note, 1000);
+    const note = optionalText('note', input.note, 500);
     const changes = noChanges();
     changes.evidence.push(
       evidenceEntry(this.deps.ids, record, now, agentActor(staff.userId), {

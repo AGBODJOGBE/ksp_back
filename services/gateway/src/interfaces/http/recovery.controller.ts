@@ -122,6 +122,13 @@ export class RecoveryHttpController {
     });
   }
 
+  @Route('recoveryGetMyCaseDocumentUrl')
+  getMyCaseDocumentUrl(@Param('id') id: unknown, @Param('document') document: unknown) {
+    return this.recovery.call('recoveryGetMyCaseDocumentUrl', {
+      params: { id: idFrom(id), document: idFrom(document) },
+    });
+  }
+
   @Route('recoveryCreateCaseImport')
   createCaseImport(@Body() body: unknown, @Headers('idempotency-key') key: unknown) {
     return this.recovery.call('recoveryCreateCaseImport', {
@@ -369,6 +376,21 @@ export class RecoveryHttpController {
       params: { id: idFrom(id) },
       body: parseBody(requestBodies.recoveryDeclarePartnerCollection, body),
       idempotencyKey: keyFrom(key),
+    });
+  }
+
+  @Route('recoveryListMyAssignmentCollections')
+  listMyAssignmentCollections(@Param('id') id: unknown, @Query() query: QueryParams) {
+    return this.recovery.call('recoveryListMyAssignmentCollections', {
+      params: { id: idFrom(id) },
+      query: queryFrom(recoveryQueries.recoveryListMyAssignmentCollections, query),
+    });
+  }
+
+  @Route('recoveryGetAssignmentDocumentUrl')
+  getAssignmentDocumentUrl(@Param('id') id: unknown, @Param('document') document: unknown) {
+    return this.recovery.call('recoveryGetAssignmentDocumentUrl', {
+      params: { id: idFrom(id), document: idFrom(document) },
     });
   }
 }
