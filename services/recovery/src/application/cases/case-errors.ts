@@ -6,6 +6,14 @@ export const CaseErrors = {
   /** Dossier inconnu ou hors du périmètre de l'appelant : jamais d'indice sur son existence. */
   caseNotFound: () => AppError.notFound('RECOVERY_CASE_NOT_FOUND', 'Ce dossier est introuvable.'),
   importNotFound: () => AppError.notFound('RECOVERY_IMPORT_NOT_FOUND', 'Cet import est introuvable.'),
+  filingNotFound: () => AppError.notFound('RECOVERY_FILING_NOT_FOUND', 'Ce dépôt groupé est introuvable.'),
+  /** Dossier d'un dépôt groupé : mandat et frais se traitent pour tout le dépôt (ADR-060). */
+  partOfFiling: (status: string, filingId: string) =>
+    AppError.precondition(
+      'RECOVERY_INVALID_TRANSITION',
+      'Ce dossier fait partie d’un dépôt groupé : le mandat se signe et les frais se paient pour tout le dépôt.',
+      { status, filingId },
+    ),
   invalidTransition: (status: string, message: string, stage: string | null = null) =>
     AppError.precondition('RECOVERY_INVALID_TRANSITION', message, {
       status,

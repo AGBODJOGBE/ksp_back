@@ -51,9 +51,9 @@ const LEGAL_AND_SUPERVISORS = [
   'super_admin',
   'recovery_supervisor',
 ] as const;
-/** Courriers, contestations, escalade et partenaires. */
+/** Courriers, contestations, escalade, partenaires et pièces qui leur sont montrées. */
 const LEGAL = ['legal_officer', 'recovery_admin', 'super_admin'] as const;
-/** Paiements hors ligne et trop-perçus. */
+/** Paiements hors ligne, trop-perçus et reste des provisions. */
 const FINANCE = ['finance_officer', 'super_admin'] as const;
 /** Lecture et simulation de la tarification. */
 const PRICING_READERS = ['recovery_admin', 'super_admin', 'finance_officer'] as const;
@@ -137,6 +137,46 @@ export const RECOVERY_ROUTES = [
     method: 'POST',
     path: '/api/v1/recovery/cases/{id}/fee/pay',
     grpc: `${CREDITOR}/PayCaseFee`,
+    access: { level: 'authenticated' },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+    idempotencyKey: 'required',
+  },
+  // Dépôt groupé (ADR-060, complément du 2026-12-01) : créancier connecté, recovery refuse un membre
+  // lecteur d'organisation ; envoi de 50 dossiers au plus, limité à part.
+  {
+    operationId: 'recoveryCreateCaseFiling',
+    method: 'POST',
+    path: '/api/v1/recovery/filings',
+    grpc: `${CREDITOR}/CreateCaseFiling`,
+    access: { level: 'authenticated' },
+    rateLimit: 'recovery_filing',
+    requiresKnownClient: false,
+    idempotencyKey: 'required',
+  },
+  {
+    operationId: 'recoveryGetCaseFiling',
+    method: 'GET',
+    path: '/api/v1/recovery/filings/{id}',
+    grpc: `${CREDITOR}/GetCaseFiling`,
+    access: { level: 'authenticated' },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+  },
+  {
+    operationId: 'recoveryPrepareFilingMandate',
+    method: 'POST',
+    path: '/api/v1/recovery/filings/{id}/mandate',
+    grpc: `${CREDITOR}/PrepareFilingMandate`,
+    access: { level: 'authenticated' },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+  },
+  {
+    operationId: 'recoveryPayFilingFee',
+    method: 'POST',
+    path: '/api/v1/recovery/filings/{id}/fee/pay',
+    grpc: `${CREDITOR}/PayFilingFee`,
     access: { level: 'authenticated' },
     rateLimit: 'authenticated',
     requiresKnownClient: false,
@@ -677,6 +717,15 @@ export const RECOVERY_ROUTES = [
     requiresKnownClient: false,
   },
   {
+    operationId: 'recoveryAdminSetDocumentPartnerVisibility',
+    method: 'POST',
+    path: '/api/v1/admin/recovery/cases/{id}/documents/{document}/partner-visibility',
+    grpc: `${ADMIN}/SetDocumentPartnerVisibility`,
+    access: { level: 'authenticated', anyRole: LEGAL, recentMfaSeconds: CRITICAL_MFA_SECONDS },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+  },
+  {
     operationId: 'recoveryAdminRecordOfflinePayment',
     method: 'POST',
     path: '/api/v1/admin/recovery/cases/{id}/offline-payments',
@@ -718,6 +767,16 @@ export const RECOVERY_ROUTES = [
     method: 'POST',
     path: '/api/v1/admin/recovery/cases/{id}/overpayment-refunds',
     grpc: `${ADMIN}/RecordOverpaymentRefund`,
+    access: { level: 'authenticated', anyRole: FINANCE, recentMfaSeconds: CRITICAL_MFA_SECONDS },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+    idempotencyKey: 'required',
+  },
+  {
+    operationId: 'recoveryAdminRecordProvisionRefund',
+    method: 'POST',
+    path: '/api/v1/admin/recovery/cases/{id}/provision-refunds',
+    grpc: `${ADMIN}/RecordProvisionRefund`,
     access: { level: 'authenticated', anyRole: FINANCE, recentMfaSeconds: CRITICAL_MFA_SECONDS },
     rateLimit: 'authenticated',
     requiresKnownClient: false,

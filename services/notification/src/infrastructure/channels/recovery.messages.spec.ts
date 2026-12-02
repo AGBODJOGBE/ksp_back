@@ -293,25 +293,25 @@ describe('destinataires et liens', () => {
 });
 
 describe('textes', () => {
-  it('dossier refusé : motif ; remboursement seulement s’il y en a un, avec son modèle WhatsApp', () => {
-    const [refund] = intentsOf('recovery.case.rejected');
+  it('dossier refusé : motif, frais d’étude non remboursables, jamais d’annonce de remboursement', () => {
+    // Même un ancien événement portant un montant n'annonce plus de remboursement (décision du 2026-11-25).
+    const [old] = intentsOf('recovery.case.rejected');
     const template = findTemplate('recovery.case_rejected.customer')!;
-    expect(template.render!(sent(refund!)).text).toContain(
-      "le complément demandé n'a pas été fourni dans le délai, le dossier est classé.",
-    );
-    expect(template.render!(sent(refund!)).text).toContain(`7${NBSP}500${NBSP}FCFA`);
-    expect(WHATSAPP_EVENT_TEMPLATES['recovery.case_rejected.customer']!.name(sent(refund!))).toBe(
-      'ksp_recovery_case_rejected_refund',
-    );
+    const text = template.render!(sent(old!)).text;
+    expect(text).toContain("le complément demandé n'a pas été fourni dans le délai, le dossier est classé.");
+    expect(text).toContain("les frais d'étude du dossier : ils ne sont pas remboursables");
+    expect(text).not.toMatch(/rembours[ée]s? sur votre portefeuille|7\u00a0500/);
+    expect(old!.variables['refunded']).toBeUndefined();
     const [none] = intentsOf('recovery.case.rejected', {
       ...SAMPLES['recovery.case.rejected'],
       reason: 'prescribed',
       refundedAmount: xof(0),
     });
-    expect(none!.variables['refunded']).toBeUndefined();
-    expect(WHATSAPP_EVENT_TEMPLATES['recovery.case_rejected.customer']!.name(sent(none!))).toBe(
-      'ksp_recovery_case_rejected',
-    );
+    for (const intent of [old!, none!]) {
+      const whatsapp = WHATSAPP_EVENT_TEMPLATES['recovery.case_rejected.customer']!;
+      expect(whatsapp.name(sent(intent))).toBe('ksp_recovery_case_rejected');
+      expect(whatsapp.parameters(sent(intent))).toHaveLength(4);
+    }
   });
 
   it('paiement reçu directement par le créancier : commission facturée, modèle propre', () => {

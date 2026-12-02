@@ -2,11 +2,13 @@ import { AppError } from '@ksp/platform';
 import { type ImportRow } from '../../domain/import';
 import { stageGroup } from '../../domain/case';
 import { CaseErrors } from '../cases/case-errors';
-import { feeSettlementPending } from '../cases/case-fees';
 import { amountDue, debtorDisplayName, priorPayments } from '../cases/case-rules';
 import {
   type CaseAuditEntry,
   type CaseChanges,
+  type CaseFilingAggregate,
+  type CaseFilingRecord,
+  type CaseFilingRepository,
   type CaseImportRecord,
   type CaseImportRepository,
   type CaseListFilter,
@@ -196,13 +198,6 @@ export class MemoryCaseRepository implements CaseRepository {
       .slice(0, limit)
       .map((record) => structuredClone(record));
   }
-
-  async listPendingFeeSettlements(limit: number) {
-    return [...this.cases.values()]
-      .filter(feeSettlementPending)
-      .slice(0, limit)
-      .map((record) => structuredClone(record));
-  }
 }
 
 /** Lectures calculées sur le dépôt en mémoire ; encaissements et décisions posés par les tests. */
@@ -351,10 +346,110 @@ export class MemoryCaseQueries implements CaseQueries {
 /** Groupe d'étapes d'un dossier, pour poser des encaissements dans les tests. */
 export const groupOf = (record: RecoveryCaseRecord) => stageGroup(record.stage);
 
+/** Dépôts groupés en mémoire, écrits avec leurs dossiers dans le dépôt des dossiers. */
+export class MemoryCaseFilingRepository implements CaseFilingRepository {
+  readonly filings = new Map<string, CaseFilingRecord>();
+  /** Écritures concurrentes simulées : les prochaines sauvegardes rendent `stale`. */
+  staleSaves = 0;
+  private sequence = 0;
+
+  constructor(private readonly cases: MemoryCaseRepository) {}
+
+  private aggregate(filing: CaseFilingRecord | undefined): CaseFilingAggregate | null {
+    if (!filing) return null;
+    const cases = [...this.cases.cases.values()]
+      .filter((record) => record.filingId === filing.id)
+      .sort((a, b) => a.number.localeCompare(b.number))
+      .map((record) => structuredClone(record));
+    return { filing: structuredClone(filing), cases };
+  }
+
+  async find(id: string) {
+    return this.aggregate(this.filings.get(id));
+  }
+
+  async findByIdempotencyKey(creditor: Holder, key: string) {
+    return this.aggregate(
+      [...this.filings.values()].find(
+        (filing) => filing.idempotencyKey === key && sameHolder(filing.creditor, creditor),
+      ),
+    );
+  }
+
+  /** Numéro tiré de la séquence, comme la base. */
+  insert(filing: CaseFilingRecord): CaseFilingRecord {
+    this.sequence += 1;
+    const stored = {
+      ...structuredClone(filing),
+      number: `DG-${String(this.sequence).padStart(6, '0')}`,
+      version: 0,
+    };
+    this.filings.set(stored.id, stored);
+    return stored;
+  }
+
+  async create(
+    filing: CaseFilingRecord,
+    cases: readonly { record: RecoveryCaseRecord; changes: CaseChanges }[],
+  ) {
+    const taken =
+      this.filings.has(filing.id) ||
+      (filing.idempotencyKey !== null &&
+        (await this.findByIdempotencyKey(filing.creditor, filing.idempotencyKey)) !== null);
+    if (taken) return 'duplicate' as const;
+    const stored = this.insert(filing);
+    const created = cases.map(({ record, changes }) => {
+      const saved = this.cases.insert({ ...record, filingId: stored.id });
+      this.cases.evidence.push(...structuredClone(changes.evidence));
+      this.cases.events.push(...structuredClone(changes.events));
+      return structuredClone(saved);
+    });
+    return { filing: structuredClone(stored), cases: created };
+  }
+
+  async save(
+    filing: CaseFilingRecord,
+    cases: readonly { record: RecoveryCaseRecord; changes: CaseChanges }[],
+    options: { inbox?: { eventId: string; consumer: string } } = {},
+  ): Promise<SaveOutcome> {
+    if (this.staleSaves > 0) {
+      this.staleSaves -= 1;
+      return 'stale';
+    }
+    const current = this.filings.get(filing.id);
+    if (!current || current.version !== filing.version) return 'stale';
+    for (const { record } of cases) {
+      const stored = this.cases.cases.get(record.id);
+      if (!stored || stored.version !== record.version || stored.filingId !== filing.id) return 'stale';
+    }
+    if (options.inbox) {
+      const key = `${options.inbox.eventId}:${options.inbox.consumer}`;
+      if (this.cases.inbox.has(key)) return 'duplicate';
+      this.cases.inbox.add(key);
+    }
+    this.filings.set(filing.id, { ...structuredClone(filing), version: filing.version + 1 });
+    for (const { record, changes } of cases) {
+      this.cases.cases.set(record.id, { ...structuredClone(record), version: record.version + 1 });
+      this.cases.evidence.push(...structuredClone(changes.evidence));
+      this.cases.events.push(...structuredClone(changes.events));
+      this.cases.audit.push(...structuredClone(changes.audit));
+    }
+    return 'saved';
+  }
+
+  async deleteIfEmpty(id: string) {
+    if ([...this.cases.cases.values()].some((record) => record.filingId === id)) return false;
+    return this.filings.delete(id);
+  }
+}
+
 export class MemoryCaseImportRepository implements CaseImportRepository {
   readonly imports = new Map<string, CaseImportRecord>();
 
-  constructor(private readonly cases: MemoryCaseRepository) {}
+  constructor(
+    private readonly cases: MemoryCaseRepository,
+    private readonly filings: MemoryCaseFilingRepository,
+  ) {}
 
   async find(id: string) {
     const record = this.imports.get(id);
@@ -384,9 +479,11 @@ export class MemoryCaseImportRepository implements CaseImportRepository {
   async confirm(
     record: CaseImportRecord,
     cases: readonly { record: RecoveryCaseRecord; changes: CaseChanges }[],
+    filings: readonly CaseFilingRecord[],
   ) {
     const current = this.imports.get(record.id);
     if (!current || current.version !== record.version) return 'stale' as const;
+    for (const filing of filings) this.filings.insert(filing);
     const created = cases.map(({ record: draft, changes }) => {
       const stored = this.cases.insert(draft);
       this.cases.evidence.push(...structuredClone(changes.evidence));
@@ -597,10 +694,12 @@ export class MemoryDirectory implements Directory {
 /** Dépôts en mémoire des dossiers, branchés par `makeDeps`. */
 export function memoryCaseStores() {
   const cases = new MemoryCaseRepository();
+  const filings = new MemoryCaseFilingRepository(cases);
   return {
     cases,
     caseQueries: new MemoryCaseQueries(cases),
-    imports: new MemoryCaseImportRepository(cases),
+    imports: new MemoryCaseImportRepository(cases, filings),
+    filings,
     preferences: new MemoryCreditorPreferences(),
     creditorProfiles: new MemoryCreditorProfiles(),
     spreadsheets: new MemorySpreadsheets(),

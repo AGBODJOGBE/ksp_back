@@ -10,7 +10,7 @@ import {
   SUPERVISOR_ID,
 } from '../testing/case-scenarios';
 import { AGENT_ID, asCreditor, asStaff, CREDITOR_ID, FINANCE_ID, NOW, rejection } from '../testing/fakes';
-import { caseFeeKey, studyFeeKey } from './case-fees';
+import { caseFeeKey } from './case-fees';
 
 describe('recevabilité et back-office des dossiers (R2 : UC-RC-14, 14.6)', () => {
   let world: CaseWorld;
@@ -119,7 +119,7 @@ describe('recevabilité et back-office des dossiers (R2 : UC-RC-14, 14.6)', () =
       expect(completed.record.documents.map((document) => document.fileId)).toContain(FILE_2);
     });
 
-    it('irrecevable : frais remboursés en entier puis forfait d’étude débité à part', async () => {
+    it('irrecevable : les frais d’étude du dossier restent acquis, rien n’est remboursé ni débité', async () => {
       const submitted = await submittedCase(world);
       const caseId = submitted.record.id;
       expect(world.wallet.balances.get(CREDITOR_ID)).toBe(75_000);
@@ -127,6 +127,8 @@ describe('recevabilité et back-office des dossiers (R2 : UC-RC-14, 14.6)', () =
         assess(caseId, 'reject', { rejectionReason: 'incomplete', note: 'Pas de réponse' }),
       );
       expect(incomplete.details.field).toBe('rejectionReason');
+      // Panne de wallet : sans effet, le refus n'appelle plus wallet.
+      world.wallet.unavailable = 1;
       const view = await assess(caseId, 'reject', {
         rejectionReason: 'prescribed',
         note: 'Créance prescrite',
@@ -135,55 +137,31 @@ describe('recevabilité et back-office des dossiers (R2 : UC-RC-14, 14.6)', () =
         status: 'rejected',
         rejectionReason: 'prescribed',
         reviewNote: 'Créance prescrite',
-        fee: { refundedAt: NOW, studyFeeChargedAt: NOW },
+        fee: { amount: 25_000, paidAt: NOW, refundedAt: null, studyFeeChargedAt: null },
       });
-      expect(world.wallet.balances.get(CREDITOR_ID)).toBe(95_000);
-      const debit = world.wallet.debits.get(caseFeeKey(caseId))!;
-      expect(world.wallet.refunds.get(debit.transactionId)).toMatchObject({
-        reason: 'Dossier RC-000001 refusé',
-      });
-      expect(world.wallet.debits.get(studyFeeKey(caseId))).toMatchObject({
-        amount: 5_000,
-        objectType: 'recovery_study_fee',
-        objectId: caseId,
-        description: "Forfait d'étude du dossier RC-000001",
-      });
+      // Une règle de forfait d'étude publiée existe dans ce monde : elle est ignorée.
+      expect(view.record.fee.studyFee).toBe(0);
+      expect(world.wallet.balances.get(CREDITOR_ID)).toBe(75_000);
+      expect(world.wallet.refunds.size).toBe(0);
+      expect([...world.wallet.debits.keys()]).toEqual([caseFeeKey(caseId)]);
       expect(world.deps.cases.events.at(-1)).toMatchObject({
         type: 'recovery.case.rejected',
-        payload: { reason: 'prescribed', refundedAmount: { amount: 20_000, currency: 'XOF' } },
+        payload: { reason: 'prescribed', refundedAmount: { amount: 0, currency: 'XOF' } },
       });
-      expect(world.deps.cases.evidence.slice(-3).map((entry) => entry.action)).toEqual([
-        'case.rejected',
-        'fee.refunded',
-        'fee.study_fee_charged',
-      ]);
-    });
-
-    it('forfait d’étude en échec : refus enregistré, débit repris par la tâche avec la même clé', async () => {
-      const submitted = await submittedCase(world);
-      const caseId = submitted.record.id;
-      world.wallet.balances.set(CREDITOR_ID, 0);
-      const view = await assess(caseId, 'reject', { rejectionReason: 'no_evidence', note: 'Aucune preuve' });
-      // Remboursement fait (25 000), forfait débité ensuite : le solde le permet.
-      expect(view.record.fee).toMatchObject({ refundedAt: NOW, studyFeeChargedAt: NOW });
-      const second = await submittedCase(world, 'case-key-0002', {
-        claims: [{ reference: 'F-9', amount: 100_000, dueDate: '2026-10-01', description: '' }],
-        evidenceFileIds: [FILE_2],
+      expect(world.deps.cases.evidence.at(-1)!.action).toBe('case.rejected');
+      expect(world.deps.cases.audit.at(-1)).toMatchObject({
+        action: 'case.rejected',
+        details: { reason: 'prescribed' },
       });
-      world.wallet.unavailable = 2;
-      const pending = await assess(second.record.id, 'reject', {
-        rejectionReason: 'other',
-        note: 'Hors périmètre',
-        idempotencyKey: 'assess-reject-02',
-      });
-      expect(pending.record.fee.refundedAt).toBeNull();
+      // La tâche des échéances n'a plus rien à reprendre.
       world.wallet.unavailable = 0;
-      const report = await world.useCases.watchCaseDeadlines.execute();
-      expect(report).toMatchObject({ settled: 1, failed: 0 });
-      expect((await world.deps.cases.find(second.record.id))!.fee).toMatchObject({
-        refundedAt: NOW,
-        studyFeeChargedAt: NOW,
+      expect(await world.useCases.watchCaseDeadlines.execute()).toEqual({
+        deleted: 0,
+        reconciled: 0,
+        closed: 0,
+        failed: 0,
       });
+      expect(world.wallet.refunds.size).toBe(0);
     });
   });
 

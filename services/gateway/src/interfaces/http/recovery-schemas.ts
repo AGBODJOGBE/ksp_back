@@ -29,6 +29,7 @@ const claimInput = z.strictObject({
   amount: money,
   dueDate: day,
   description: z.string().max(300).optional(),
+  evidenceFileIds: z.array(z.guid()).max(20).optional(),
 });
 const priorEffort = z.strictObject({
   remindersCount: z.number().int().min(0).max(1000),
@@ -71,8 +72,13 @@ const updateCaseRequest = z.strictObject({
   input: caseInput,
   completionNote: z.string().max(2000).optional(),
 });
-const addDocumentRequest = z.strictObject({ fileId: z.guid(), label: z.string().min(1).max(140).optional() });
+const addDocumentRequest = z.strictObject({
+  fileId: z.guid(),
+  label: z.string().min(1).max(140).optional(),
+  claimIds: z.array(z.guid()).max(200).optional(),
+});
 const prepareMandateRequest = z.strictObject({ duplicatesAcknowledged: z.boolean().optional() });
+const createFilingRequest = z.strictObject({ cases: z.array(caseInput).min(1).max(50) });
 const createImportRequest = z.strictObject({
   kind: z.enum(['b2b', 'b2c']),
   fileId: z.guid(),
@@ -243,6 +249,7 @@ const escalationRequest = z.strictObject({
 });
 const assignPartnerRequest = z.strictObject({ partnerId: z.guid(), note: z.string().max(1000).optional() });
 const withdrawPartnerRequest = z.strictObject({ reason: z.string().min(3).max(1000) });
+const documentPartnerVisibilityRequest = z.strictObject({ visible: z.boolean() });
 const offlinePaymentRequest = z.strictObject({
   source: z.enum(['cash', 'transfer']),
   amount: money,
@@ -255,6 +262,12 @@ const overpaymentRefundRequest = z.strictObject({
   amount: money,
   reference: z.string().min(1).max(100),
   note: z.string().max(500).optional(),
+});
+const provisionRefundRequest = z.strictObject({
+  amount: money,
+  reference: z.string().min(1).max(100),
+  refundedOn: day,
+  note: z.string().max(1000).optional(),
 });
 const closeCaseRequest = z.strictObject({
   reason: z.enum([
@@ -384,6 +397,8 @@ export const recoveryBodies = {
   recoveryUpdateCase: updateCaseRequest,
   recoveryAddCaseDocument: addDocumentRequest,
   recoveryPrepareMandate: prepareMandateRequest,
+  recoveryCreateCaseFiling: createFilingRequest,
+  recoveryPrepareFilingMandate: prepareMandateRequest,
   recoveryCreateCaseImport: createImportRequest,
   recoveryUpdateCaseImportLine: updateImportLineRequest,
   recoveryAnswerDecision: answerDecisionRequest,
@@ -417,9 +432,11 @@ export const recoveryBodies = {
   recoveryAdminRequestEscalation: escalationRequest,
   recoveryAdminAssignPartner: assignPartnerRequest,
   recoveryAdminWithdrawPartner: withdrawPartnerRequest,
+  recoveryAdminSetDocumentPartnerVisibility: documentPartnerVisibilityRequest,
   recoveryAdminRecordOfflinePayment: offlinePaymentRequest,
   recoveryAdminRejectOfflinePayment: rejectRequest,
   recoveryAdminRecordOverpaymentRefund: overpaymentRefundRequest,
+  recoveryAdminRecordProvisionRefund: provisionRefundRequest,
   recoveryAdminCloseCase: closeCaseRequest,
   recoveryAdminCreatePartner: partnerInput,
   recoveryAdminUpdatePartner: updatePartnerRequest,

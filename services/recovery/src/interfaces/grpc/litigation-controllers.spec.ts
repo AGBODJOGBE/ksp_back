@@ -1,3 +1,4 @@
+import { asStaffNow } from '../../application/testing/amicable-scenarios';
 import { asCreditor, rejection } from '../../application/testing/fakes';
 import {
   ACT_FILE,
@@ -116,5 +117,50 @@ describe('contentieux : adaptateurs gRPC (lot R5)', () => {
 
     const stopped = await asCreditor(() => creditor.stopCase({ caseId: record.id, reason: 'Accord direct' }));
     expect(stopped.case).toMatchObject({ status: 'closed', closure: { reason: 'abandoned_by_creditor' } });
+  });
+
+  it('pièce montrée au partenaire et reste des provisions rendu : indicateur, provisions et reste en XOF', async () => {
+    const world = litigationWorld();
+    const { record, assignment } = await caseWithBailiff(world);
+    const admin = new RecoveryAdminGrpcController(world.useCases);
+    const partner = new RecoveryPartnerGrpcController(world.useCases);
+    const creditor = new RecoveryCreditorGrpcController(world.useCases);
+    const quote = record.documents.find((document) => document.kind === 'fee_quote')!;
+
+    const shown = await asLegal(world, () =>
+      admin.setDocumentPartnerVisibility({ caseId: record.id, caseDocumentId: quote.id, visible: true }),
+    );
+    expect(shown.document).toMatchObject({ id: quote.id, kind: 'fee_quote', visibleToPartner: true });
+    const file = await asPartner(BAILIFF_USER_ID, () =>
+      partner.getMyAssignment({ assignmentId: assignment.assignment.id }),
+    );
+    expect(file.file?.documents.find((document) => document.id === quote.id)?.visibleToPartner).toBe(true);
+
+    await asCreditor(() => creditor.stopCase({ caseId: record.id, reason: 'Accord direct' }));
+    const refunded = await asStaffNow(
+      world,
+      '0192f1c4-0000-7000-8000-00000000f0a1',
+      ['finance_officer'],
+      () =>
+        admin.recordProvisionRefund({
+          caseId: record.id,
+          idempotencyKey: 'provision-refund-grpc-1',
+          amount: xof(60_000),
+          reference: 'VIR-2026-0311',
+          refundedOn: '2026-12-07',
+          note: '',
+        }),
+    );
+    expect(refunded).toMatchObject({
+      refund: {
+        amount: xof(60_000),
+        reference: 'VIR-2026-0311',
+        refundedOn: '2026-12-07',
+        note: '',
+        recordedBy: { type: 'staff', userId: '0192f1c4-0000-7000-8000-00000000f0a1' },
+      },
+      provisions: [{ amount: xof(60_000), used: xof(0), refunded: xof(60_000), status: 'refunded' }],
+      remainder: xof(0),
+    });
   });
 });

@@ -27,6 +27,9 @@ import "ksp/common/v1/money.proto";
 //   dossier    draft → awaiting_fee → under_review ⇄ info_requested → active → closed ;
 //              under_review → rejected ; active ⇄ suspended (contestation) ; draft supprimé
 //              après le délai de paiement des frais (7 jours, réglable).
+//   dépôt      draft → pending_signature → awaiting_fee → submitted (dépôt groupé : ses dossiers
+//              passent ensemble "awaiting_fee" à la signature du mandat groupé, puis "under_review"
+//              au paiement ; chacun suit ensuite son propre cours).
 //   étape      notice → payment_plan → amicable → formal_notice → bailiff → litigation ;
 //              notice → amicable (sans réponse) ; sauts tracés (R-PR-03). Dossier "rent" :
 //              étapes de la procédure locative ajoutées avec le lot G (ADR-060).
@@ -52,6 +55,7 @@ import "ksp/common/v1/money.proto";
 //   RECOVERY_IMPORT_FILE_INVALID             INVALID_ARGUMENT    fichier d'import illisible ou hors modèle (details.reason)
 //   RECOVERY_CASE_NOT_FOUND                  NOT_FOUND           dossier inconnu ou hors du périmètre de l'appelant
 //   RECOVERY_IMPORT_NOT_FOUND                NOT_FOUND           import inconnu ou d'un autre créancier
+//   RECOVERY_FILING_NOT_FOUND                NOT_FOUND           dépôt groupé inconnu ou d'un autre créancier
 //   RECOVERY_DECISION_NOT_FOUND              NOT_FOUND           décision inconnue ou hors périmètre
 //   RECOVERY_PARTNER_NOT_FOUND               NOT_FOUND           partenaire inconnu
 //   RECOVERY_ASSIGNMENT_NOT_FOUND            NOT_FOUND           assignation inconnue ou d'un autre partenaire
@@ -113,7 +117,28 @@ service RecoveryCreditorService {
   // (POST /api/v1/document/signatures/{id}/sign). Le dossier passe "awaiting_fee" à la signature.
   rpc PrepareMandate(PrepareMandateRequest) returns (PrepareMandateResponse);
   // Débite les frais de dossier du portefeuille prépayé (R-SD-04) ; le dossier passe "under_review".
+  // Les frais de dossier sont les frais d'étude du dossier : jamais remboursés, que le dossier soit
+  // accepté, refusé, classé faute de complément ou irrecouvrable (décision du 2026-11-25, confirmée le
+  // 2026-12-01). Un dossier d'un dépôt groupé se signe et se paie avec son dépôt (PrepareFilingMandate,
+  // PayFilingFee) : PrepareMandate et PayCaseFee le refusent (RECOVERY_INVALID_TRANSITION,
+  // details.filingId).
   rpc PayCaseFee(PayCaseFeeRequest) returns (PayCaseFeeResponse);
+  // Dépôt groupé (ADR-060, complément du 2026-12-01) : jusqu'à 50 dossiers saisis en une fois, un
+  // par débiteur et par dette, chacun contrôlé comme CreateCase ; chaque créance cite au moins une
+  // pièce. Les dossiers sont créés en brouillon, reliés par le dépôt. Idempotent par clé.
+  rpc CreateCaseFiling(CreateCaseFilingRequest) returns (CreateCaseFilingResponse);
+  // Dépôt du créancier : ses dossiers, les frais de chacun (estimés avant le mandat, figés ensuite)
+  // et leur total.
+  rpc GetCaseFiling(GetCaseFilingRequest) returns (GetCaseFilingResponse);
+  // Mandat groupé (document, modèle recovery_group_mandate) listant les dossiers du dépôt, chacun
+  // avec sa tarification figée ; un seul code de signature au créancier connecté. À la signature
+  // (document.signature.completed), tous les dossiers passent "awaiting_fee" et gardent chacun la
+  // référence du mandat signé.
+  rpc PrepareFilingMandate(PrepareFilingMandateRequest) returns (PrepareFilingMandateResponse);
+  // Un seul débit du portefeuille prépayé pour la somme des frais des dossiers du dépôt ; chaque
+  // dossier passe "under_review". Solde insuffisant : RECOVERY_INSUFFICIENT_FUNDS (details.missing).
+  // Les frais sont les frais d'étude des dossiers : jamais remboursés, même pour un dossier refusé.
+  rpc PayFilingFee(PayFilingFeeRequest) returns (PayFilingFeeResponse);
   rpc ListMyCases(ListMyCasesRequest) returns (ListMyCasesResponse);
   // Fiche du dossier : étapes, montant dû, paiements, échéancier, pièces, partenaire assigné.
   rpc GetMyCase(GetMyCaseRequest) returns (GetMyCaseResponse);
@@ -124,7 +149,8 @@ service RecoveryCreditorService {
   rpc GetCaseImport(GetCaseImportRequest) returns (GetCaseImportResponse);
   // Corrige une ligne en erreur avant confirmation.
   rpc UpdateCaseImportLine(UpdateCaseImportLineRequest) returns (UpdateCaseImportLineResponse);
-  // Crée les brouillons (un par débiteur) à partir des lignes valides.
+  // Crée les brouillons (un par débiteur) à partir des lignes valides, regroupés en dépôts de
+  // 50 dossiers au plus (filing_ids) : chaque dépôt se signe et se paie en une fois.
   rpc ConfirmCaseImport(ConfirmCaseImportRequest) returns (ConfirmCaseImportResponse);
   // Décisions à prendre (UC-RC-06, 07) : échéancier hors barème, remise, passage à l'huissier ou
   // au judiciaire (devis et provision), réponse à une contestation.
@@ -240,6 +266,10 @@ service RecoveryAdminService {
   rpc SuggestPartners(SuggestPartnersRequest) returns (SuggestPartnersResponse);
   rpc AssignPartner(AssignPartnerRequest) returns (AssignPartnerResponse);
   rpc WithdrawPartner(WithdrawPartnerRequest) returns (WithdrawPartnerResponse);
+  // Pièce du dossier rendue visible du partenaire, ou cachée, pièce par pièce par le juriste (R-AR-02,
+  // ADR-060 point 13) : le partenaire assigné la voit, ou ne la voit plus, aussitôt (GetMyAssignment).
+  // Pièce inconnue : RECOVERY_CASE_NOT_FOUND. Rejouée dans le même état : la pièce telle quelle.
+  rpc SetDocumentPartnerVisibility(SetDocumentPartnerVisibilityRequest) returns (SetDocumentPartnerVisibilityResponse);
   // Paiement hors ligne (espèces, virement) ou encaissement déclaré par un partenaire : saisi par
   // une personne, validé par une autre (R-EN-01, R-AR-03).
   rpc RecordOfflinePayment(RecordOfflinePaymentRequest) returns (RecordOfflinePaymentResponse);
@@ -248,6 +278,11 @@ service RecoveryAdminService {
   rpc RejectOfflinePayment(RejectOfflinePaymentRequest) returns (RejectOfflinePaymentResponse);
   // Trop-perçu remboursé à la main par la finance (ADR-060) : référence du virement.
   rpc RecordOverpaymentRefund(RecordOverpaymentRefundRequest) returns (RecordOverpaymentRefundResponse);
+  // Reste des provisions rendu à la main au créancier par la finance (ADR-060, point 10), une fois le
+  // dossier clos : jamais plus que le reste (provisions débitées moins les frais des actes, moins ce
+  // qui est déjà rendu), sinon RECOVERY_PAYMENT_AMOUNT_INVALID (details.due). Le dossier trace le
+  // remboursement ; rien n'est écrit chez wallet.
+  rpc RecordProvisionRefund(RecordProvisionRefundRequest) returns (RecordProvisionRefundResponse);
   rpc CloseCase(CloseCaseRequest) returns (CloseCaseResponse);
   // Journal de preuve en PDF (R-PR-08), pour l'huissier, l'avocat ou le juge.
   rpc ExportCaseJournal(ExportCaseJournalRequest) returns (ExportCaseJournalResponse);
@@ -346,6 +381,11 @@ message ClaimInput {
   ksp.common.v1.Money amount = 2;
   string due_date = 3;
   string description = 4;
+  // Pièces qui prouvent cette créance (fichiers recovery_evidence, 20 au plus) ; une même pièce
+  // peut servir à plusieurs créances du dossier. Dépôt groupé : au moins une par créance. Dossier
+  // seul (CreateCase, UpdateCase) : si aucune créance n'en cite, chaque pièce vaut pour toutes les
+  // créances ; sinon chaque créance en cite au moins une et chaque pièce sert au moins une créance.
+  repeated string evidence_file_ids = 5;
 }
 
 message Claim {
@@ -354,6 +394,8 @@ message Claim {
   ksp.common.v1.Money amount = 3;
   string due_date = 4;
   string description = 5;
+  // Pièces qui prouvent cette créance (fichiers file).
+  repeated string evidence_file_ids = 6;
 }
 
 // Démarches déjà faites par le créancier (étape 5 du formulaire).
@@ -410,6 +452,10 @@ message CaseDocument {
   string added_at = 7;
   // Montré au débiteur dans son espace (choisi par KSP).
   bool visible_to_debtor = 8;
+  // Montrée au partenaire assigné (R-AR-02), posé pièce par pièce par le juriste.
+  bool visible_to_partner = 9;
+  // Justificatif : créances du dossier qu'il prouve (identifiants Claim.id) ; vide sinon.
+  repeated string claim_ids = 10;
 }
 
 message Installment {
@@ -588,14 +634,17 @@ message Provision {
   // "paid", "settled" (rapprochée avec les honoraires), "refunded" (reste rendu au créancier).
   string status = 5;
   string paid_at = 6;
+  // Part du reste rendue au créancier par la finance.
+  ksp.common.v1.Money refunded = 7;
 }
 
+// Frais de dossier : les frais d'étude du dossier, jamais remboursés (décision du 2026-11-25).
 message CaseFee {
   ksp.common.v1.Money amount = 1;
-  // "unpaid", "paid", "refunded".
+  // "unpaid" ou "paid" ("refunded" est obsolète : plus jamais rendu).
   string status = 2;
   string paid_at = 3;
-  // Remboursé au portefeuille si le dossier est irrecevable (frais moins le forfait d'étude).
+  // Obsolète : toujours 0 (les frais de dossier ne sont plus remboursés).
   ksp.common.v1.Money refunded_amount = 4;
   string wallet_transaction_id = 5;
 }
@@ -703,6 +752,8 @@ message RecoveryCase {
   string rejection_reason = 38;
   // Remises pour paiement immédiat du dossier (R-PR-05), la plus récente d'abord (ajout facultatif).
   repeated Settlement settlements = 39;
+  // Dépôt groupé du dossier (CaseFiling), vide pour un dossier seul.
+  string filing_id = 40;
 }
 
 message CaseSummary {
@@ -818,12 +869,15 @@ message EstimateCaseFeesRequest {
 }
 
 message EstimateCaseFeesResponse {
+  // Frais d'étude du dossier, non remboursables.
   ksp.common.v1.Money case_fee = 1;
   string commission_summary = 2;
   // Commission par étape atteinte, en points de base (vide si la règle n'est pas par étape).
   repeated StageRate stage_rates = 3;
   ksp.common.v1.Money minimum_amount_due = 4;
   FrozenPricing pricing = 5;
+  // Mention à montrer avec les frais : « Frais d'étude du dossier, non remboursables… ».
+  string case_fee_notice = 6;
 }
 
 message CaseInput {
@@ -868,6 +922,9 @@ message AddCaseDocumentRequest {
   string case_id = 1;
   string file_id = 2;
   string label = 3;
+  // Créances que la pièce prouve (Claim.id du dossier) ; vide : toutes les créances du dossier.
+  // Une pièce déjà déposée est rattachée en plus à ces créances.
+  repeated string claim_ids = 4;
 }
 
 message AddCaseDocumentResponse {
@@ -894,6 +951,94 @@ message PayCaseFeeRequest {
 
 message PayCaseFeeResponse {
   RecoveryCase case = 1;
+}
+
+// Dossier d'un dépôt groupé, avec ses frais.
+message FilingCase {
+  string case_id = 1;
+  string case_number = 2;
+  // Statut du dossier (RecoveryCase.status).
+  string status = 3;
+  // Nom affiché du débiteur principal.
+  string debtor_name = 4;
+  ksp.common.v1.Money amount_due = 5;
+  // Frais de dossier : estimés avant le mandat, figés à sa préparation (R-CO-02).
+  ksp.common.v1.Money case_fee = 6;
+  string commission_summary = 7;
+  // Numéros des dossiers ouverts semblables hors du dépôt (R-SD-06), tant que le mandat n'est pas
+  // signé.
+  repeated string possible_duplicates = 8;
+}
+
+// Dépôt groupé : plusieurs dossiers (un par débiteur et par dette) envoyés ensemble, un mandat
+// signé une seule fois, un seul débit du portefeuille prépayé pour la somme des frais.
+message CaseFiling {
+  string id = 1;
+  // "DG-000012".
+  string number = 2;
+  // "form" (saisie groupée) ou "import" (confirmation d'un import tableur).
+  string source = 3;
+  // "draft" (mandat à préparer), "pending_signature", "awaiting_fee" (mandat signé), "submitted"
+  // (frais payés).
+  string status = 4;
+  Party creditor = 5;
+  repeated FilingCase cases = 6;
+  // Somme des frais des dossiers : estimée avant le mandat, figée ensuite.
+  ksp.common.v1.Money fee_total = 7;
+  bool fees_frozen = 8;
+  // Mandat groupé (modèle recovery_group_mandate), absent avant sa préparation.
+  Mandate mandate = 9;
+  string paid_at = 10;
+  // Débit unique du portefeuille prépayé (transaction wallet), vide avant le paiement.
+  string wallet_transaction_id = 11;
+  // Import d'origine, vide pour une saisie groupée.
+  string import_id = 12;
+  string created_at = 13;
+  string updated_at = 14;
+  // Mention à montrer avec les frais : « Frais d'étude du dossier, non remboursables… ».
+  string fee_notice = 15;
+}
+
+message CreateCaseFilingRequest {
+  string idempotency_key = 1;
+  // 1 à 50 dossiers ; chaque créance cite au moins une pièce (ClaimInput.evidence_file_ids), une
+  // pièce ne sert qu'à un dossier du dépôt.
+  repeated CaseInput cases = 2;
+}
+
+message CreateCaseFilingResponse {
+  CaseFiling filing = 1;
+  bool created = 2;
+}
+
+message GetCaseFilingRequest {
+  string filing_id = 1;
+}
+
+message GetCaseFilingResponse {
+  CaseFiling filing = 1;
+}
+
+message PrepareFilingMandateRequest {
+  string filing_id = 1;
+  // Le créancier a confirmé les dossiers semblables signalés (R-SD-06).
+  bool duplicates_acknowledged = 2;
+}
+
+message PrepareFilingMandateResponse {
+  CaseFiling filing = 1;
+  string document_id = 2;
+  // Demande de signature (document) : un seul code envoyé au créancier connecté.
+  string signature_request_id = 3;
+}
+
+message PayFilingFeeRequest {
+  string filing_id = 1;
+  string idempotency_key = 2;
+}
+
+message PayFilingFeeResponse {
+  CaseFiling filing = 1;
 }
 
 message CaseFilter {
@@ -977,6 +1122,8 @@ message CaseImport {
   // Dossiers créés à la confirmation (brouillons).
   repeated string case_ids = 9;
   string created_at = 10;
+  // Dépôts groupés créés à la confirmation (50 dossiers au plus chacun), dans l'ordre des lignes.
+  repeated string filing_ids = 11;
 }
 
 message CreateCaseImportRequest {
@@ -1758,6 +1905,17 @@ message WithdrawPartnerResponse {
   PartnerAssignment assignment = 1;
 }
 
+message SetDocumentPartnerVisibilityRequest {
+  string case_id = 1;
+  // Pièce du dossier (CaseDocument.id).
+  string case_document_id = 2;
+  bool visible = 3;
+}
+
+message SetDocumentPartnerVisibilityResponse {
+  CaseDocument document = 1;
+}
+
 message OfflinePayment {
   string id = 1;
   string case_id = 2;
@@ -1835,6 +1993,35 @@ message RecordOverpaymentRefundRequest {
 
 message RecordOverpaymentRefundResponse {
   RecoveryCase case = 1;
+}
+
+message RecordProvisionRefundRequest {
+  string case_id = 1;
+  string idempotency_key = 2;
+  ksp.common.v1.Money amount = 3;
+  // Référence du virement ou du transfert fait par la finance.
+  string reference = 4;
+  // Jour du remboursement "AAAA-MM-JJ" (heure du Bénin), au plus aujourd'hui.
+  string refunded_on = 5;
+  string note = 6;
+}
+
+message ProvisionRefund {
+  string id = 1;
+  ksp.common.v1.Money amount = 2;
+  string reference = 3;
+  string refunded_on = 4;
+  string note = 5;
+  Actor recorded_by = 6;
+  string recorded_at = 7;
+}
+
+message RecordProvisionRefundResponse {
+  ProvisionRefund refund = 1;
+  // Provisions du dossier après le remboursement, de la plus ancienne à la plus récente.
+  repeated Provision provisions = 2;
+  // Reste encore à rendre au créancier.
+  ksp.common.v1.Money remainder = 3;
 }
 
 message CloseCaseRequest {
@@ -1972,14 +2159,17 @@ message PricingTarget {
 
 message PricingRule {
   string id = 1;
-  // "case_fee", "recovery_commission" ou "study_fee".
+  // "case_fee" ou "recovery_commission". "study_fee" (forfait d'étude) est obsolète : les frais de
+  // dossier sont les frais d'étude, jamais remboursés ; une règle de cet objet ne se crée, ne se
+  // publie ni ne se simule plus (RECOVERY_VALIDATION_FAILED, RECOVERY_PRICING_RULE_INVALID), celles
+  // déjà enregistrées restent lisibles et sont ignorées.
   string object = 2;
   // "fixed", "percentage", "tiered" ou "by_stage". "tiered" : pour la commission, calcul progressif
   // sur le cumul encaissé du dossier (chaque part au taux de sa tranche, la commission d'un
   // encaissement est celle du cumul après lui moins celle du cumul avant lui) ; pour les frais de
   // dossier, montant fixe de la tranche où tombe le montant dû (ADR-062). Une règle "tiered" porte soit des taux (rate_bps), soit des montants (fixed_amount), le même
   // choix pour toutes ses tranches. Modes admis par objet : case_fee "fixed" ou "tiered" en
-  // montants ; study_fee "fixed" ; recovery_commission "fixed", "percentage", "tiered" en taux ou
+  // montants ; recovery_commission "fixed", "percentage", "tiered" en taux ou
   // "by_stage" (RECOVERY_PRICING_RULE_INVALID sinon).
   string mode = 3;
   ksp.common.v1.Money fixed_amount = 4;
@@ -1988,7 +2178,7 @@ message PricingRule {
   repeated PricingTier tiers = 6;
   repeated StageRate stage_rates = 7;
   // Bornes facultatives (absentes = sans borne). Commission : maximum par encaissement, minimum au
-  // cumul du dossier (complété sur les encaissements suivants). Frais et forfait : montant calculé.
+  // cumul du dossier (complété sur les encaissements suivants). Frais de dossier : montant calculé.
   ksp.common.v1.Money minimum = 8;
   ksp.common.v1.Money maximum = 9;
   PricingTarget target = 10;

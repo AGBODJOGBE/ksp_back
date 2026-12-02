@@ -8,7 +8,7 @@ import {
   SUPERVISOR_ID,
 } from '../testing/case-scenarios';
 import { asStaff, CREDITOR_ID, NOW } from '../testing/fakes';
-import { caseFeeKey, studyFeeKey } from './case-fees';
+import { caseFeeKey } from './case-fees';
 
 const DAY = 86_400_000;
 
@@ -87,7 +87,7 @@ describe('tâche des échéances des dossiers (R-SD-04, 4.4)', () => {
     expect(world.wallet.debits.size).toBe(0);
   });
 
-  it('complément non fourni en 15 jours : classé « incomplete », frais remboursés moins le forfait', async () => {
+  it('complément non fourni en 15 jours : classé « incomplete », frais d’étude gardés, rien remboursé', async () => {
     const submitted = await submittedCase(world);
     const caseId = submitted.record.id;
     await asStaff(SUPERVISOR_ID, ['recovery_supervisor'], () =>
@@ -103,39 +103,21 @@ describe('tâche des échéances des dossiers (R-SD-04, 4.4)', () => {
     later(14);
     expect((await run()).closed).toBe(0);
     later(15);
-    expect(await run()).toMatchObject({ closed: 1, failed: 0 });
+    expect(await run()).toEqual({ deleted: 0, reconciled: 0, closed: 1, failed: 0 });
     const record = world.deps.cases.cases.get(caseId)!;
     expect(record).toMatchObject({
       status: 'rejected',
       rejectionReason: 'incomplete',
-      fee: { refundedAt: world.deps.clock.current },
+      fee: { amount: 25_000, refundedAt: null, studyFeeChargedAt: null },
     });
-    const refund = world.wallet.refunds.get(world.wallet.debits.get(caseFeeKey(caseId))!.transactionId);
-    expect(refund!.reason).toBe('Dossier RC-000001 classé faute de complément');
-    expect(world.wallet.debits.get(studyFeeKey(caseId))).toMatchObject({ amount: 5_000 });
+    expect(world.wallet.refunds.size).toBe(0);
+    expect([...world.wallet.debits.keys()]).toEqual([caseFeeKey(caseId)]);
+    expect(world.wallet.balances.get(CREDITOR_ID)).toBe(75_000);
     expect(world.deps.cases.events.at(-1)).toMatchObject({
       type: 'recovery.case.rejected',
-      payload: { reason: 'incomplete', refundedAmount: { amount: 20_000, currency: 'XOF' } },
+      payload: { reason: 'incomplete', refundedAmount: { amount: 0, currency: 'XOF' } },
     });
     // Rien de plus au passage suivant.
-    expect(await run()).toMatchObject({ closed: 0, settled: 0 });
-  });
-
-  it('sans règle de forfait d’étude : tout est remboursé', async () => {
-    world = caseWorld({ studyFee: false });
-    const submitted = await submittedCase(world);
-    await asStaff(SUPERVISOR_ID, ['recovery_supervisor'], () =>
-      world.useCases.assessCase.execute({
-        caseId: submitted.record.id,
-        idempotencyKey: 'assess-reject-0001',
-        decision: 'reject',
-        note: 'Débiteur introuvable',
-        agentUserId: '',
-        rejectionReason: 'debtor_unreachable',
-      }),
-    );
-    expect(world.wallet.balances.get(CREDITOR_ID)).toBe(100_000);
-    expect(world.wallet.debits.has(studyFeeKey(submitted.record.id))).toBe(false);
-    expect(world.deps.cases.events.at(-1)!.payload).toMatchObject({ refundedAmount: { amount: 25_000 } });
+    expect(await run()).toMatchObject({ closed: 0, failed: 0 });
   });
 });

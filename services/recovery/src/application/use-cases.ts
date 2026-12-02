@@ -16,6 +16,7 @@ import {
 } from './debtor-access/debtor-access.use-cases';
 import { createCaseUseCases } from './cases';
 import {
+  type CaseFilingRepository,
   type CaseImportRepository,
   type CaseQueries,
   type CaseRepository,
@@ -100,6 +101,8 @@ export interface RecoveryDeps {
   cases: CaseRepository;
   caseQueries: CaseQueries;
   imports: CaseImportRepository;
+  /** Dépôts groupés : un mandat signé une fois, un débit pour tous leurs dossiers (ADR-060). */
+  filings: CaseFilingRepository;
   preferences: CreditorPreferencesStore;
   creditorProfiles: CreditorProfiles;
   spreadsheets: SpreadsheetReader;

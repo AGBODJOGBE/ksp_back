@@ -19,6 +19,7 @@ import {
   FEE_RULE_ID,
   FILE_1,
   FILE_2,
+  FILE_3,
   SUPERVISOR_ID,
 } from '../src/application/testing/case-scenarios';
 import {
@@ -30,6 +31,7 @@ import {
   SequentialIds,
 } from '../src/application/testing/fakes';
 import { createUseCases } from '../src/application/use-cases';
+import { PrismaCaseFilingRepository } from '../src/infrastructure/persistence/prisma-case-filings.repository';
 import { PrismaCaseImportRepository } from '../src/infrastructure/persistence/prisma-case-imports.repository';
 import { PrismaCaseQueries } from '../src/infrastructure/persistence/prisma-case-queries';
 import { PrismaCaseRepository } from '../src/infrastructure/persistence/prisma-cases.repository';
@@ -58,6 +60,7 @@ describeWithDatabase('dossiers du recouvrement (PostgreSQL)', () => {
   let cases: PrismaCaseRepository;
   let queries: PrismaCaseQueries;
   let imports: PrismaCaseImportRepository;
+  let filings: PrismaCaseFilingRepository;
   const ids = new SequentialIds();
 
   beforeAll(async () => {
@@ -83,6 +86,7 @@ describeWithDatabase('dossiers du recouvrement (PostgreSQL)', () => {
     cases = new PrismaCaseRepository(prisma, personal);
     queries = new PrismaCaseQueries(prisma, personal);
     imports = new PrismaCaseImportRepository(prisma, personal);
+    filings = new PrismaCaseFilingRepository(prisma, personal);
   });
 
   afterAll(async () => {
@@ -129,6 +133,7 @@ describeWithDatabase('dossiers du recouvrement (PostgreSQL)', () => {
         principal: claim.amount!,
         dueDate: claim.dueDate,
         description: claim.description || null,
+        evidenceFileIds: [FILE_1],
       })),
       interests: 0,
       alreadyPaid: 100_000,
@@ -377,6 +382,7 @@ describeWithDatabase('dossiers du recouvrement (PostgreSQL)', () => {
       createdAt: NOW,
       updatedAt: NOW,
       version: 0,
+      filingIds: [] as string[],
       lines: [
         {
           row: 1,
@@ -445,6 +451,7 @@ describeWithDatabase('dossiers du recouvrement (PostgreSQL)', () => {
             principal: 80_000,
             dueDate: '2026-10-01',
             description: null,
+            evidenceFileIds: [],
           },
         ],
         interests: 0,
@@ -468,9 +475,9 @@ describeWithDatabase('dossiers du recouvrement (PostgreSQL)', () => {
       status: 'confirmed' as const,
       lines: [{ ...record.lines[0]!, caseId: imported.id }],
     };
-    const created = await imports.confirm(confirmed, [{ record: imported, changes: noChanges() }]);
+    const created = await imports.confirm(confirmed, [{ record: imported, changes: noChanges() }], []);
     expect(created).toEqual([expect.objectContaining({ id: imported.id, number: 'RC-000003' })]);
-    expect(await imports.confirm(confirmed, [])).toBe('stale');
+    expect(await imports.confirm(confirmed, [], [])).toBe('stale');
     expect((await imports.find(record.id))!).toMatchObject({
       status: 'confirmed',
       lines: [{ caseId: imported.id }],
@@ -579,5 +586,230 @@ describeWithDatabase('dossiers du recouvrement (PostgreSQL)', () => {
       'recovery.case.accepted',
       'recovery.case.stage_changed',
     ]);
+  });
+  /** Cas d'usage branchés sur les dépôts de la base (portefeuille, documents et fichiers simulés). */
+  function databaseWorld() {
+    const wallet = new MemoryWallet();
+    const deps = makeDeps({
+      cases,
+      caseQueries: queries,
+      imports,
+      filings,
+      preferences: new PrismaCreditorPreferencesStore(prisma),
+      wallet,
+      documents: new MemoryDocuments(),
+      files: new MemoryFiles(),
+      directory: new MemoryDirectory(),
+      creditorProfiles: new MemoryCreditorProfiles(),
+      spreadsheets: new MemorySpreadsheets(),
+      ids: new UuidV7Generator(),
+    });
+    for (const [id, stored] of caseWorld().deps.rules.rules) deps.rules.rules.set(id, stored);
+    return { deps, wallet, useCases: createUseCases(deps) };
+  }
+
+  /** Saisie d'un dossier de dépôt : un débiteur, une facture prouvée par sa pièce. */
+  const filingCase = (reference: string, amount: number, fileId: string, phone: string) =>
+    caseInput({
+      debtors: [{ ...caseInput().debtors[0]!, phones: [phone], emails: [] }],
+      claims: [{ reference, amount, dueDate: '2026-10-01', description: '', evidenceFileIds: [fileId] }],
+      evidenceFileIds: [fileId],
+    });
+
+  it('dépôt groupé sur la base : une écriture, un mandat signé une fois, un débit, un refus sans remboursement', async () => {
+    const { deps, wallet, useCases } = databaseWorld();
+    const files = [
+      '0192f1c4-0000-7000-8000-0000000f0a01',
+      '0192f1c4-0000-7000-8000-0000000f0a02',
+      '0192f1c4-0000-7000-8000-0000000f0a03',
+    ];
+    const inputs = [
+      filingCase('G-1', 300_000, files[0]!, '+22997000501'),
+      filingCase('G-2', 750_000, files[1]!, '+22997000502'),
+      filingCase('G-3', 2_500_000, files[2]!, '+22997000503'),
+    ];
+    const create = () =>
+      asCreditor(() =>
+        useCases.createCaseFiling.execute({ idempotencyKey: 'filing-key-int-1', cases: inputs }),
+      );
+    const created = await create();
+    const filingId = created.view.filing.id;
+    expect(created.view.filing.number).toBe('DG-000001');
+    expect(created.view.cases.map((item) => [item.record.number, item.fee])).toEqual([
+      ['RC-000005', 10_000],
+      ['RC-000006', 25_000],
+      ['RC-000007', 50_000],
+    ]);
+    expect(created.view.feeTotal).toBe(85_000);
+    // Rejeu : aucun dépôt ni dossier de plus.
+    expect((await create()).created).toBe(false);
+    expect((await pool.query('SELECT count(*)::int AS n FROM case_filings')).rows[0].n).toBe(1);
+    expect(
+      (await pool.query('SELECT count(*)::int AS n FROM recovery_cases WHERE filing_id = $1', [filingId]))
+        .rows[0].n,
+    ).toBe(3);
+    const claims = await pool.query(
+      `SELECT c.reference, c.evidence_file_ids FROM claims c JOIN recovery_cases r ON r.id = c.case_id
+       WHERE r.filing_id = $1 ORDER BY c.reference`,
+      [filingId],
+    );
+    expect(claims.rows.map((row) => [row.reference, row.evidence_file_ids])).toEqual([
+      ['G-1', [files[0]]],
+      ['G-2', [files[1]]],
+      ['G-3', [files[2]]],
+    ]);
+
+    const prepared = await asCreditor(() =>
+      useCases.prepareFilingMandate.execute({ filingId, duplicatesAcknowledged: false }),
+    );
+    expect(prepared.view.status).toBe('pending_signature');
+    const signature = {
+      eventId: '0192f1c4-0000-7000-8000-0000000e0a01',
+      documentId: prepared.documentId,
+      template: 'recovery_group_mandate',
+      producerService: 'recovery',
+      subjectType: 'recovery_case_filing',
+      subjectId: filingId,
+      signerUserId: CREDITOR_ID,
+      signedAt: NOW.toISOString(),
+    };
+    expect(await useCases.recordFilingSignature.execute(signature)).toBe('recorded');
+    expect(await useCases.recordFilingSignature.execute(signature)).toBe('ignored');
+    const inbox = await pool.query('SELECT consumer FROM processed_events WHERE event_id = $1', [
+      signature.eventId,
+    ]);
+    expect(inbox.rows).toEqual([{ consumer: 'recovery.document.signature.completed' }]);
+
+    wallet.balances.set(CREDITOR_ID, 50_000);
+    const short = await asCreditor(() =>
+      useCases.payFilingFee.execute({ filingId, idempotencyKey: 'pay-filing-int-1' }),
+    ).catch((error: unknown) => error as { code: string; details: Record<string, unknown> });
+    expect(short).toMatchObject({
+      code: 'RECOVERY_INSUFFICIENT_FUNDS',
+      details: { missing: { amount: 35_000 } },
+    });
+    wallet.balances.set(CREDITOR_ID, 100_000);
+    const paid = await asCreditor(() =>
+      useCases.payFilingFee.execute({ filingId, idempotencyKey: 'pay-filing-int-1' }),
+    );
+    expect(paid.status).toBe('submitted');
+    expect(wallet.debits.size).toBe(1);
+    const debit = [...wallet.debits.values()][0]!;
+    const stored = await pool.query(
+      `SELECT case_fee_debit_reference, filing_fee_debit_reference, status FROM recovery_cases
+       WHERE filing_id = $1`,
+      [filingId],
+    );
+    expect(stored.rows).toEqual(
+      Array.from({ length: 3 }, () => ({
+        case_fee_debit_reference: null,
+        filing_fee_debit_reference: debit.transactionId,
+        status: 'under_review',
+      })),
+    );
+    const filingRow = await pool.query(
+      'SELECT fee_total, fee_debit_reference FROM case_filings WHERE id = $1',
+      [filingId],
+    );
+    expect(filingRow.rows).toEqual([{ fee_total: 85_000, fee_debit_reference: debit.transactionId }]);
+    const reread = (await cases.find(created.view.cases[0]!.record.id))!;
+    expect(reread.fee).toMatchObject({ paidAt: NOW, debitTransactionId: debit.transactionId });
+    const submitted = await pool.query(
+      `SELECT count(*)::int AS n FROM outbox WHERE event_type = 'recovery.case.submitted'
+       AND payload->'payload'->>'caseId' IN (SELECT id::text FROM recovery_cases WHERE filing_id = $1)`,
+      [filingId],
+    );
+    expect(submitted.rows[0].n).toBe(3);
+
+    // Un dossier refusé : ses frais d'étude restent acquis, rien n'est remboursé.
+    const rejected = await asStaff(SUPERVISOR_ID, ['recovery_supervisor'], () =>
+      useCases.assessCase.execute({
+        caseId: created.view.cases[1]!.record.id,
+        idempotencyKey: 'assess-int-filing-1',
+        decision: 'reject',
+        note: 'Créance prescrite',
+        agentUserId: '',
+        rejectionReason: 'prescribed',
+      }),
+    );
+    expect(rejected.record).toMatchObject({ status: 'rejected', fee: { amount: 25_000, refundedAt: null } });
+    expect(wallet.refunds.size).toBe(0);
+    expect(deps.clock.now()).toEqual(NOW);
+  });
+
+  it('import confirmé en dépôt sur la base ; dépôt non payé supprimé avec ses dossiers par la tâche', async () => {
+    const { deps, useCases } = databaseWorld();
+    const SHEET = '0192f1c4-0000-7000-8000-00000005ee99';
+    const row = (n: number, name: string, ifu: string, phone: string, reference: string) => ({
+      row: n,
+      values: {
+        debtorKind: 'company',
+        debtorName: name,
+        debtorFirstNames: '',
+        debtorIfu: ifu,
+        debtorPhone: phone,
+        debtorEmail: '',
+        debtorAddress: '',
+        invoiceReference: reference,
+        amount: '100000',
+        dueDate: '2026-10-01',
+        description: '',
+        nature: '',
+      },
+    });
+    deps.spreadsheets.files.set(SHEET, [
+      row(1, 'SARL Delta', '3201900000101', '97000601', 'D-1'),
+      row(2, 'SARL Sigma', '3201900000102', '97000602', 'S-1'),
+    ]);
+    const imported = await asCreditor(() =>
+      useCases.createCaseImport.execute({
+        idempotencyKey: 'import-key-int-9',
+        kind: 'b2b',
+        fileId: SHEET,
+        evidenceArchiveFileId: '',
+      }),
+    );
+    const confirmed = await asCreditor(() =>
+      useCases.confirmCaseImport.execute({ importId: imported.record.id, idempotencyKey: 'confirm-int-9' }),
+    );
+    expect(confirmed.filingIds).toHaveLength(1);
+    const filingId = confirmed.filingIds[0]!;
+    expect((await imports.find(imported.record.id))!.filingIds).toEqual([filingId]);
+    const aggregate = (await filings.find(filingId))!;
+    expect(aggregate.filing).toMatchObject({
+      number: 'DG-000002',
+      source: 'import',
+      importId: imported.record.id,
+    });
+    expect(aggregate.cases.map((record) => record.id)).toEqual(confirmed.caseIds);
+    // Pièce ajoutée créance par créance, sans réécrire le reste du dossier.
+    const claimId = aggregate.cases[0]!.claims[0]!.id;
+    const added = await asCreditor(() =>
+      useCases.addCaseDocument.execute({
+        caseId: confirmed.caseIds[0]!,
+        fileId: FILE_3,
+        label: 'D-1',
+        claimIds: [claimId],
+      }),
+    );
+    expect(added.claimIds).toEqual([claimId]);
+    expect((await cases.find(confirmed.caseIds[0]!))!.claims[0]!.evidenceFileIds).toEqual([FILE_3]);
+
+    // Jamais signé ni payé : supprimé avec ses dossiers à l'issue du délai.
+    deps.clock.current = new Date(NOW.getTime() + 8 * 86_400_000);
+    const report = await useCases.watchCaseDeadlines.execute();
+    expect(report.deleted).toBeGreaterThanOrEqual(2);
+    expect(await filings.find(filingId)).toBeNull();
+    expect(await cases.find(confirmed.caseIds[0]!)).toBeNull();
+    expect((await pool.query('SELECT count(*)::int AS n FROM case_filings')).rows[0].n).toBe(1);
+  });
+
+  it('migration 0010 : chaque pièce d’un dossier existant vaut pour toutes ses créances', async () => {
+    const sql = readFileSync(join(MIGRATIONS, '0010_recovery_case_filings', 'migration.sql'), 'utf8');
+    const backfill = sql.slice(sql.indexOf('UPDATE "claims"'));
+    await pool.query(`UPDATE claims SET evidence_file_ids = '{}' WHERE case_id = $1`, [CASE_A]);
+    await pool.query(backfill);
+    const rows = await pool.query('SELECT evidence_file_ids FROM claims WHERE case_id = $1', [CASE_A]);
+    expect(rows.rows.map((item) => item.evidence_file_ids)).toEqual([[FILE_1], [FILE_1]]);
   });
 });

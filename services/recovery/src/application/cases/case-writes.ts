@@ -9,7 +9,7 @@ export async function persist(
   cases: CaseRepository,
   record: RecoveryCaseRecord,
   changes: CaseChanges,
-  options: { content?: boolean; now?: Date } = {},
+  options: { content?: boolean; claimEvidence?: boolean; now?: Date } = {},
 ): Promise<RecoveryCaseRecord> {
   const lastAction = changes.evidence.reduce<Date | null>(
     (latest, entry) => (latest === null || entry.occurredAt > latest ? entry.occurredAt : latest),
@@ -20,7 +20,10 @@ export async function persist(
     lastActionAt: lastAction,
     updatedAt: options.now ?? record.updatedAt,
   };
-  const outcome = await cases.save(next, changes, options.content ? { content: true } : {});
+  const outcome = await cases.save(next, changes, {
+    ...(options.content ? { content: true } : {}),
+    ...(options.claimEvidence ? { claimEvidence: true } : {}),
+  });
   if (outcome !== 'saved') throw CaseErrors.concurrentUpdate(record.status);
   return { ...next, version: record.version + 1 };
 }

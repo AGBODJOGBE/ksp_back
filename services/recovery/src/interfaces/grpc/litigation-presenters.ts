@@ -7,6 +7,10 @@ import {
 } from '../../application/litigation/litigation-views';
 import { type AssignmentFileView } from '../../application/litigation/partner-access.use-cases';
 import { type PartnerInputData } from '../../application/litigation/partners.use-cases';
+import {
+  type ProvisionRefundView,
+  type ProvisionView,
+} from '../../application/litigation/provision-refunds.use-cases';
 import { successRateBp } from '../../domain/partner';
 import { presentPlan } from './amicable-presenters';
 import { presentCase, presentDocument } from './case-presenters';
@@ -108,6 +112,37 @@ export function partnerInputOf(input: recoveryV1.PartnerInput | undefined): Part
     userId: input.userId,
     fees: input.fees.map((fee) => ({ actType: fee.actType, amount: amountOf('input.fees', fee.amount) })),
     verificationFileId: input.verificationFileId,
+  };
+}
+
+export function presentProvision(view: ProvisionView): recoveryV1.Provision {
+  const provision = view.provision;
+  return {
+    id: provision.id,
+    feeQuoteId: provision.feeQuoteId ?? '',
+    amount: money(provision.amount),
+    used: money(view.used),
+    status: provision.status,
+    paidAt: iso(provision.paidAt),
+    refunded: money(provision.refunded),
+  };
+}
+
+/** Remboursement du reste des provisions, provisions du dossier et reste encore à rendre. */
+export function presentProvisionRefund(view: ProvisionRefundView): recoveryV1.RecordProvisionRefundResponse {
+  const refund = view.refund;
+  return {
+    refund: {
+      id: refund.id,
+      amount: money(refund.amount),
+      reference: refund.reference,
+      refundedOn: refund.refundedOn,
+      note: refund.note ?? '',
+      recordedBy: { type: 'staff', userId: refund.recordedBy, displayName: view.recordedByName },
+      recordedAt: iso(refund.recordedAt),
+    },
+    provisions: view.provisions.map(presentProvision),
+    remainder: money(view.remainder),
   };
 }
 

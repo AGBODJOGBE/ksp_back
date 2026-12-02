@@ -80,8 +80,9 @@ qu'il est disponible (décision 13).
     `wallet`, **`ksp:recovery_provisions`** ; les honoraires sont rapprochés avec la provision. Le
     reste d'une provision est **rendu à la main par la finance** tant que le crédit partiel
     (`Credit`) du socle v2 n'est pas disponible (`wallet.Refund` ne rend qu'un débit entier).
-    Un dossier refusé, ou **classé faute de complément** (`rejected`, motif `incomplete`), est
-    remboursé de ses frais **moins le forfait d'étude**.
+    ~~Un dossier refusé, ou classé faute de complément, est remboursé de ses frais moins le forfait
+    d'étude.~~ Remplacé le 2026-12-01 (décision 20) : les frais de dossier sont les **frais d'étude du
+    dossier, jamais remboursés**.
 11. **Factures de commission** émises par `billing` (R-CO-05) : facture mensuelle par créancier, à
     partir de `recovery.payment.collected` (commission retenue sur l'encaissement : `deducted` ;
     paiement reçu directement par le créancier : `invoiced`, à régler par lui). Reçu des frais de
@@ -146,6 +147,72 @@ qu'il est disponible (décision 13).
     `recovery_evidence_archive` (ZIP, 50 Mo, décompressé par `recovery` avec des limites de taille et
     de nombre de fichiers) ajoutées à `file` avec l'import.
 
+20. **Frais de dossier = frais d'étude du dossier, jamais remboursés** (décision du responsable du
+    2026-11-25, confirmée le 2026-12-01 ; remplace la fin de la décision 10). Un seul débit des frais
+    (par dossier, ou un seul pour tout un dépôt groupé, décision 21), jamais remboursé, que le dossier
+    soit accepté, refusé à l'examen, classé faute de complément (`rejected`, motif `incomplete`) ou
+    irrecouvrable. Plus de remboursement au refus ni de débit séparé du « forfait d'étude » : la tâche
+    des échéances ne reprend plus ces étapes. L'objet tarifaire `study_fee` reste au contrat (valeur
+    d'énumération existante) mais est **obsolète** : une règle de cet objet ne se crée, ne se publie,
+    ne se valide ni ne se simule plus (`RECOVERY_VALIDATION_FAILED` ou `RECOVERY_PRICING_RULE_INVALID`),
+    les règles déjà enregistrées restent lisibles et sont ignorées. Champs obsolètes gardés au contrat
+    pour ne rien casser : `CaseFee.refunded_amount` (toujours 0), statut `refunded` (plus rendu),
+    `refundedAmount` de `recovery.case.rejected` (toujours 0). L'estimation des frais
+    (`caseFeeNotice`), le dépôt groupé (`feeNotice`) et le mandat (`recovery_mandate` v2, mêmes
+    variables que la v1, et `recovery_group_mandate` v1) disent « frais d'étude du dossier, non
+    remboursables ». Le message de `notification` au refus n'annonce plus de remboursement (le modèle
+    WhatsApp `ksp_recovery_case_rejected_refund` n'est plus envoyé). Les colonnes du remboursement et
+    du forfait d'étude restent en base pour les données anciennes ; plus rien ne les écrit.
+21. **Dépôt groupé** (décision du responsable du 2026-12-01). Un dossier reste une dette (débiteur
+    principal, codébiteurs, caution d'une même dette ; créances et pièces communes au dossier). Pour
+    confier plusieurs dettes en une fois, le créancier crée un **dépôt groupé** (`CaseFiling`,
+    numéro `DG-000012`) :
+    - **Saisie** : `CreateCaseFiling`, 1 à 50 dossiers par dépôt (`MAX_FILING_CASES`), chacun
+      contrôlé exactement comme `CreateCase` ; une erreur nomme le dossier (`cases[n].…`). Les
+      dossiers sont créés en brouillon, reliés par `filing_id`, en une seule transaction avec le
+      dépôt ; idempotent par (créancier, clé). La confirmation d'un **import tableur** crée elle aussi
+      ses brouillons en dépôts groupés, de 50 dossiers au plus dans l'ordre des lignes
+      (`CaseImport.filing_ids`).
+    - **Pièces et créances** : chaque pièce est rattachée aux créances qu'elle prouve
+      (`ClaimInput.evidence_file_ids`, `Claim.evidence_file_ids`, `CaseDocument.claim_ids`) ; chaque
+      créance a au moins une pièce, une même pièce peut servir à plusieurs créances du même dossier,
+      jamais à deux dossiers. Obligatoire dans un dépôt. Formulaire d'un seul dossier : une saisie qui
+      ne rattache rien reste acceptée (compatibilité) et chaque pièce vaut alors pour toutes les
+      créances ; dès qu'une créance cite une pièce, la règle complète s'applique (pièce non citée
+      refusée). `AddCaseDocument.claim_ids` rattache une pièce ajoutée (vide : toutes les créances),
+      ce qui sert aux brouillons d'un import, sans pièce à l'import. Le mandat (seul ou groupé) exige
+      que chaque créance soit prouvée. Les créances existantes reçoivent toutes les pièces de leur
+      dossier (migration `0010`).
+    - **Frais** : `GetCaseFiling` montre les frais de chaque dossier (estimés selon les règles
+      publiées, puis figés au mandat, chacun par sa règle) et leur total.
+    - **Mandat signé une seule fois** : `PrepareFilingMandate` fige la tarification de chaque dossier
+      et produit **un seul PDF de mandat groupé** (modèle `recovery_group_mandate`, préfixe `MAG`) qui
+      liste les dossiers (débiteur, créance, honoraires, frais d'étude, total), signé par **un seul
+      code** (une demande de signature de `document`). Choix : `document` n'admet qu'un signataire et
+      une demande par document ; plusieurs PDF auraient demandé un code chacun. À la signature
+      (`document.signature.completed`, objet `recovery_case_filing`), tous les dossiers passent
+      `awaiting_fee` dans une seule écriture et chacun garde la référence du mandat signé (pièce
+      `mandate` et `mandate_document_id` de chaque dossier = le même document). Un dossier modifié
+      après la préparation ne renvoie plus au mandat : le dépôt redevient « mandat à préparer » et
+      l'ancienne signature est ignorée. Un dossier d'un dépôt ne se signe ni ne se paie seul
+      (`PrepareMandate`, `PayCaseFee` : `RECOVERY_INVALID_TRANSITION`, `details.filingId`).
+    - **Un seul débit** : `PayFilingFee` débite la somme des frais en une fois (objet
+      `recovery_case_fee` = le dépôt, clé `recovery:filing-fee:<dépôt>`, libellé « Frais de dossier —
+      dépôt DG-000012 (3 dossiers) », sans donnée personnelle), puis chaque dossier part en examen
+      (`recovery.case.submitted` par dossier). Solde insuffisant : `RECOVERY_INSUFFICIENT_FUNDS` avec
+      le montant à ajouter. Le débit unique est recopié sur chaque dossier (`filing_fee_debit_reference`,
+      colonne non unique). billing émet **un reçu** pour ce débit (un débit, un reçu) : son
+      `caseId` est l'identifiant du dépôt et son numéro de dossier vide (le libellé ne cite pas de
+      `RC-`). La tâche des échéances rapproche un débit de dépôt resté sans réponse (même clé), sinon
+      supprime les brouillons du dépôt non payé dans le délai, puis le dépôt vide.
+    - **Ensuite chaque dossier vit sa vie** : examen, affectation, procédure, clôture. Un dossier
+      refusé garde ses frais (décision 20) : aucun remboursement partiel du débit groupé n'est
+      nécessaire, `wallet` n'est pas modifié.
+    - **Gateway** : `POST /api/v1/recovery/filings` (limite `recovery_filing`, 5 par minute et par
+      utilisateur), `GET /api/v1/recovery/filings/{id}`, `POST /api/v1/recovery/filings/{id}/mandate`,
+      `POST /api/v1/recovery/filings/{id}/fee/pay` (clé d'idempotence obligatoire pour la création et
+      le paiement) ; créancier connecté, recovery refuse un membre lecteur d'organisation.
+
 ## Alternatives écartées
 
 - **Commission par un taux unique** : ne sait pas rendre les paliers ni les bornes ; recalculer un
@@ -157,6 +224,12 @@ qu'il est disponible (décision 13).
 - **Avance des frais de procédure par KSP** : risque de trésorerie et de créance sur le créancier.
 - **Éditeur de courriers au back-office** : des textes juridiques modifiés sans relecture.
 - **Débiteurs dans `identity`** : voir ADR-061.
+- **Dossier à plusieurs dettes** (un dossier, des débiteurs tenus de dettes différentes) : casserait
+  l'unité « un dossier = une dette » (montant dû, imputation, échéancier, clôture) ; le dépôt groupé
+  relie des dossiers distincts.
+- **Un PDF de mandat par dossier signé par une seule demande** : `document` n'admet qu'un document par
+  demande de signature ; un mandat groupé qui liste les dossiers garde un seul code sans changer
+  `document` au-delà d'un modèle.
 
 ## Conséquences
 
@@ -202,7 +275,11 @@ qu'il est disponible (décision 13).
 
 - Paiement des honoraires d'un partenaire depuis la provision : crédit à son portefeuille, ou
   virement par la finance.
-- Montant du forfait d'étude retenu sur les frais d'un dossier refusé ou classé faute de complément.
+- ~~Montant du forfait d'étude retenu sur les frais d'un dossier refusé ou classé faute de
+  complément.~~ Sans objet : le forfait d'étude est supprimé (décision 20).
+- Dépôt groupé (décision 21) : regrouper les messages « dossier envoyé » au créancier (un message
+  par dépôt plutôt qu'un par dossier, comme les messages de groupe du Nettoyage) ; texte du mandat
+  groupé à faire relire par l'avocat avec celui du mandat seul.
 - Durée de la session débiteur (30 minutes proposées) et durée de conservation des pièces envoyées
   par un débiteur dont la contestation est rejetée.
 - Délais de prescription par nature de créance (avocat).

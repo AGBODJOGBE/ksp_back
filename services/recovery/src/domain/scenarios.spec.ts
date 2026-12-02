@@ -14,7 +14,7 @@ import {
   type PlanTerms,
   scaleViolations,
 } from './payment-plan';
-import { caseFee, commission, type PricingRule, rejectionRefund } from './pricing';
+import { caseFee, commission, type PricingRule } from './pricing';
 import { nextProgression } from './progression';
 import { DEFAULT_SETTINGS } from './settings';
 
@@ -43,12 +43,6 @@ const FEE: PricingRule = {
   id: 'fee',
   object: 'case_fee',
   mode: { kind: 'fixed', fixedAmount: 10_000 },
-};
-const STUDY: PricingRule = {
-  ...RULE_BASE,
-  id: 'study',
-  object: 'study_fee',
-  mode: { kind: 'fixed', fixedAmount: 2_500 },
 };
 const COMMISSION: PricingRule = {
   ...RULE_BASE,
@@ -96,8 +90,7 @@ describe('lot B : une entreprise importe 50 factures pour 12 débiteurs', () => 
 
     expect(accepted.every((s) => s.status === 'active' && s.stage === 'notice')).toBe(true);
     expect(refused.status).toBe('rejected');
-    // Frais remboursés au wallet, moins le forfait d'étude (4.4).
-    expect(rejectionRefund(STUDY, 10_000)).toEqual({ retained: 2_500, refunded: 7_500 });
+    // Frais d'étude du dossier gardés, jamais remboursés (décision du 2026-11-25) : rien à calculer.
     expect(incomplete.status).toBe('info_requested');
   });
 });

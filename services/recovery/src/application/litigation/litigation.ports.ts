@@ -160,10 +160,34 @@ export interface ProvisionRecord {
   decisionId: string | null;
   amount: number;
   consumed: number;
+  /** Part du reste rendue au créancier par la finance (ADR-060, point 10). */
+  refunded: number;
   status: ProvisionStatus;
   /** Débit du portefeuille prépayé chez wallet. */
   debitTransactionId: string;
   paidAt: Date;
+}
+
+/**
+ * Reste des provisions rendu à la main au créancier par la finance (ADR-060, point 10) : référence du
+ * virement, jour du remboursement ; idempotent par (auteur, clé). Rien n'est écrit chez wallet.
+ */
+export interface ProvisionRefundRecord {
+  id: string;
+  caseId: string;
+  amount: number;
+  reference: string;
+  refundedOn: LocalDay;
+  note: string | null;
+  recordedBy: string;
+  idempotencyKey: string;
+  recordedAt: Date;
+}
+
+/** Pièce du dossier montrée au partenaire ou cachée par le juriste, depuis l'état lu (`!visible`). */
+export interface DocumentVisibilityWrite {
+  documentId: string;
+  visible: boolean;
 }
 
 /**
@@ -179,6 +203,10 @@ export interface LitigationWrites {
   decisions: RowWrite<DecisionRecord>[];
   /** Pièces du dossier rendues visibles du partenaire (R-AR-02, ADR-060 point 13). */
   partnerDocuments: string[];
+  /** Pièce par pièce, par le juriste : écrite seulement si elle est encore dans l'état lu. */
+  documentVisibility: DocumentVisibilityWrite[];
+  /** Remboursements du reste des provisions (nouvelles lignes). */
+  provisionRefunds: ProvisionRefundRecord[];
 }
 
 export const noLitigationWrites = (): LitigationWrites => ({
@@ -189,6 +217,8 @@ export const noLitigationWrites = (): LitigationWrites => ({
   provisions: [],
   decisions: [],
   partnerDocuments: [],
+  documentVisibility: [],
+  provisionRefunds: [],
 });
 
 /**
@@ -260,6 +290,7 @@ export interface LitigationStore {
   feeQuote(id: string): Promise<FeeQuoteRecord | null>;
   feeQuotes(caseId: string): Promise<FeeQuoteRecord[]>;
   provisions(caseId: string): Promise<ProvisionRecord[]>;
+  provisionRefundByKey(recordedBy: string, key: string): Promise<ProvisionRefundRecord | null>;
 
   /** Journal de preuve du dossier sans les entrées internes, du plus ancien au plus récent. */
   evidenceLog(caseId: string): Promise<EvidenceEntryData[]>;
