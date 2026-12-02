@@ -121,6 +121,8 @@ export interface OfflinePaymentFilter {
   caseId: string | null;
   /** Chargé seul : paiements de ses dossiers. */
   assignedAgentId: string | null;
+  /** Partenaire : sommes déclarées pour cette assignation seulement. */
+  assignmentId?: string | null;
 }
 
 export interface OverpaymentRefundRecord {

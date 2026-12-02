@@ -526,9 +526,7 @@ export class PrepareMandateUseCase {
       similarityProbe(record),
       record.id,
     );
-    if (similar.length > 0 && !input.duplicatesAcknowledged) {
-      throw duplicatesError(similar.map((item) => item.number));
-    }
+    if (similar.length > 0 && !input.duplicatesAcknowledged) throw duplicatesError(similar);
     const feeRule = await applicableRule(this.deps.rules, 'case_fee', record, now);
     if (!feeRule) throw RecoveryErrors.noApplicableRule('case_fee');
     const commissionRule = await applicableRule(this.deps.rules, 'recovery_commission', record, now);
@@ -595,12 +593,19 @@ export class PrepareMandateUseCase {
   }
 }
 
-/** Dossiers semblables non confirmés (R-SD-06) : leurs numéros, pour les montrer au créancier. */
-function duplicatesError(numbers: readonly string[]): AppError {
+/**
+ * Dossiers semblables non confirmés (R-SD-06) : leurs numéros (`duplicates`) et leurs identifiants
+ * (`duplicateCaseIds`, dans le même ordre), pour les montrer au créancier et ouvrir leur fiche.
+ */
+function duplicatesError(similar: readonly { id: string; number: string }[]): AppError {
   return AppError.invalid(
     'RECOVERY_VALIDATION_FAILED',
     'Des dossiers semblables sont déjà ouverts : confirmez-les avant de préparer le mandat.',
-    { field: 'duplicatesAcknowledged', duplicates: [...numbers] },
+    {
+      field: 'duplicatesAcknowledged',
+      duplicates: similar.map((item) => item.number),
+      duplicateCaseIds: similar.map((item) => item.id),
+    },
   );
 }
 

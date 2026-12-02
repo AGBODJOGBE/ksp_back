@@ -265,6 +265,7 @@ export function presentSummary(view: CaseSummaryView): recoveryV1.CaseSummary {
       : undefined,
     lastActionAt: iso(summary.lastActionAt),
     createdAt: iso(summary.createdAt),
+    mandateStatus: summary.mandateStatus,
   };
 }
 

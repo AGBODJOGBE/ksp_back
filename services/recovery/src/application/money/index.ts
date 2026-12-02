@@ -9,6 +9,7 @@ import {
 import { DisputeDebtorCaseUseCase, ResolveDisputeUseCase } from '../debtor-space/disputes.use-cases';
 import { CaseClosure } from './case-closure.service';
 import { CollectionService } from './collections.service';
+import { GetCaseDocumentUrlUseCase, GetMyCaseDocumentUrlUseCase } from './document-urls.use-cases';
 import {
   AddCaseMoneyUseCase,
   DeclareDirectPaymentUseCase,
@@ -43,6 +44,8 @@ export function createMoneyUseCases(deps: MoneyDeps) {
     completeDebtorUpload: new CompleteDebtorUploadUseCase(deps),
     requestDebtorCallback: new RequestDebtorCallbackUseCase(deps),
     getDebtorDocumentUrl: new GetDebtorDocumentUrlUseCase(deps),
+    getMyCaseDocumentUrl: new GetMyCaseDocumentUrlUseCase(deps),
+    getCaseDocumentUrl: new GetCaseDocumentUrlUseCase(deps),
     declareDirectPayment: new DeclareDirectPaymentUseCase(deps),
     listMyRemittances: new ListMyRemittancesUseCase(deps),
     resolveDispute: new ResolveDisputeUseCase(deps),

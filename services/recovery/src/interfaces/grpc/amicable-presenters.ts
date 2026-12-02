@@ -113,6 +113,10 @@ export function presentDecision(view: DecisionView): recoveryV1.Decision {
     feeQuote: view.feeQuote ? presentFeeQuote(view.feeQuote) : undefined,
     dispute: view.dispute ? presentAnsweredDispute(view.dispute) : undefined,
     answeredAt: iso(decision.decidedAt),
+    // Saut d'étape (R-PR-03) : étape proposée, motif et explication du juriste.
+    proposedStage: decision.payload.skip?.to ?? '',
+    skipReason: decision.payload.skip?.reason ?? '',
+    skipNote: decision.payload.skip?.note ?? '',
   };
 }
 

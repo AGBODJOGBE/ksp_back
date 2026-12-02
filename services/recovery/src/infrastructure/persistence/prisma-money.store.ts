@@ -575,6 +575,7 @@ export class PrismaMoneyStore implements MoneyStore {
         status: { in: [...filter.statuses] },
         ...(filter.caseId ? { caseId: filter.caseId } : {}),
         ...(filter.assignedAgentId ? { case: { assignedAgentId: filter.assignedAgentId } } : {}),
+        ...(filter.assignmentId ? { assignmentId: filter.assignmentId } : {}),
       },
       include: { case: { select: { number: true } } },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],

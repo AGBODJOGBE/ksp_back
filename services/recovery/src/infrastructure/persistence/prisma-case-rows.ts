@@ -8,6 +8,7 @@ import {
   type DebtorData,
   type EvidenceEntryData,
   type JournalKind,
+  mandateStatusOf,
   type RecoveryCaseRecord,
   type StageTransitionData,
 } from '../../application/cases/ports';
@@ -490,6 +491,7 @@ export function summaryOfRow(row: SummaryRow, personal: PersonalData): CaseSumma
     submittedAt: row.submittedAt,
     infoRequestedAt: row.infoRequestedAt,
     lastActionAt: row.lastActionAt,
+    mandateStatus: mandateStatusOf(row.mandateDocumentId ? { signedAt: row.mandateSignedAt } : null),
   };
 }
 

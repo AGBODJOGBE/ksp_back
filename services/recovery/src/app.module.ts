@@ -4,6 +4,7 @@ import {
   FieldCipher,
   GrpcCaller,
   grpcClientOptions,
+  IdentityPermissionCatalog,
   PlatformModule,
   SERVICE_TOKEN_PROVIDER,
   type ServiceTokenProvider,
@@ -50,6 +51,12 @@ import { PrismaStatementStore } from './infrastructure/persistence/prisma-statem
 import { STATEMENTS_INTERVAL_MS, StatementsService } from './infrastructure/scheduling/statements.service';
 import { CommissionInvoiceConsumer } from './interfaces/messaging/commission-invoice.consumer';
 import { GrpcDirectory } from './infrastructure/grpc/grpc-directory';
+// Catalogue des permissions déclaré à identity (ADR-057) : permission des partenaires.
+import {
+  CATALOG_REGISTRATION_RETRY_MS,
+  PERMISSION_CATALOG_REGISTRY,
+  PermissionCatalogRegistrationService,
+} from './infrastructure/identity/permission-catalog-registration.service';
 import { GrpcDocuments } from './infrastructure/grpc/grpc-documents';
 import { GrpcFiles } from './infrastructure/grpc/grpc-files';
 import { GrpcNotifier } from './infrastructure/grpc/grpc-notifier';
@@ -299,6 +306,20 @@ export class AppModule {
             });
           },
         },
+        {
+          provide: PERMISSION_CATALOG_REGISTRY,
+          inject: [IDENTITY_CLIENT, { token: SERVICE_TOKEN_PROVIDER, optional: true }],
+          useFactory: (identity: ClientGrpc, serviceTokens: ServiceTokenProvider | undefined) =>
+            new IdentityPermissionCatalog(
+              identity.getService<identityV1.IdentityServiceClient>(identityV1.IDENTITY_SERVICE_NAME),
+              new GrpcCaller({
+                target: 'identity',
+                ...(serviceTokens ? { serviceTokenProvider: serviceTokens } : {}),
+              }),
+            ),
+        },
+        { provide: CATALOG_REGISTRATION_RETRY_MS, useValue: config.RECOVERY_CATALOG_REGISTRATION_RETRY_MS },
+        PermissionCatalogRegistrationService,
       ],
     };
   }

@@ -31,17 +31,6 @@ const SUBMITTED = ['under_review', 'info_requested', 'active', 'suspended', 'clo
 const IN_PROGRESS = ['under_review', 'info_requested', 'active', 'suspended'];
 const ACTIVE = ['active', 'suspended'];
 
-/** Curseur d'une page du journal : date et identifiant de la dernière entrée lue. */
-function encodeCursor(at: Date, id: string): string {
-  return Buffer.from(`${at.toISOString()}|${id}`).toString('base64url');
-}
-
-function decodeCursor(cursor: string): { at: Date; id: string } | null {
-  const [at, id] = Buffer.from(cursor, 'base64url').toString('utf8').split('|');
-  const date = new Date(at ?? '');
-  return id && !Number.isNaN(date.getTime()) ? { at: date, id } : null;
-}
-
 const toNumber = (value: unknown) => Number(value ?? 0);
 
 /**
@@ -91,20 +80,25 @@ export class PrismaCaseQueries implements CaseQueries {
     page: PageRequest,
   ): Promise<{ items: CaseSummaryRecord[]; nextCursor: string | null; total: number }> {
     const where = this.where(filter);
-    const cursor = page.cursor && /^\d+$/.test(page.cursor) ? Number(page.cursor) : null;
+    // Curseur : identifiant du dernier dossier lu ; la liste reprend après son numéro d'ordre.
+    const after = page.cursor
+      ? await this.prisma.recoveryCase.findUnique({ where: { id: page.cursor }, select: { sequence: true } })
+      : null;
     const [rows, total] = await Promise.all([
-      this.prisma.recoveryCase.findMany({
-        where: { ...where, ...(cursor !== null ? { sequence: { lt: cursor } } : {}) },
-        include: SUMMARY_INCLUDE,
-        orderBy: { sequence: 'desc' },
-        take: page.limit + 1,
-      }),
+      page.cursor && !after
+        ? []
+        : this.prisma.recoveryCase.findMany({
+            where: { ...where, ...(after ? { sequence: { lt: after.sequence } } : {}) },
+            include: SUMMARY_INCLUDE,
+            orderBy: { sequence: 'desc' },
+            take: page.limit + 1,
+          }),
       this.prisma.recoveryCase.count({ where }),
     ]);
     const items = rows.slice(0, page.limit);
     return {
       items: items.map((row) => summaryOfRow(row, this.personal)),
-      nextCursor: rows.length > page.limit ? String(items[items.length - 1]!.sequence) : null,
+      nextCursor: rows.length > page.limit ? items[items.length - 1]!.id : null,
       total,
     };
   }
@@ -114,13 +108,26 @@ export class PrismaCaseQueries implements CaseQueries {
     options: { includeInternal: boolean },
     page: PageRequest,
   ): Promise<{ items: EvidenceEntryData[]; nextCursor: string | null }> {
-    const after = page.cursor ? decodeCursor(page.cursor) : null;
+    // Curseur : identifiant de la dernière entrée lue ; la liste reprend après sa date, puis son
+    // identifiant (même date).
+    const after = page.cursor
+      ? await this.prisma.evidenceEntry.findFirst({
+          where: { id: page.cursor, caseId },
+          select: { id: true, occurredAt: true },
+        })
+      : null;
+    if (page.cursor && !after) return { items: [], nextCursor: null };
     const rows = await this.prisma.evidenceEntry.findMany({
       where: {
         caseId,
         ...(options.includeInternal ? {} : { internal: false }),
         ...(after
-          ? { OR: [{ occurredAt: { lt: after.at } }, { occurredAt: after.at, id: { lt: after.id } }] }
+          ? {
+              OR: [
+                { occurredAt: { lt: after.occurredAt } },
+                { occurredAt: after.occurredAt, id: { lt: after.id } },
+              ],
+            }
           : {}),
       },
       orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
@@ -128,10 +135,7 @@ export class PrismaCaseQueries implements CaseQueries {
     });
     const items = rows.slice(0, page.limit).map(evidenceOf);
     const last = items[items.length - 1];
-    return {
-      items,
-      nextCursor: rows.length > page.limit && last ? encodeCursor(last.occurredAt, last.id) : null,
-    };
+    return { items, nextCursor: rows.length > page.limit && last ? last.id : null };
   }
 
   async stageHistory(caseId: string): Promise<StageTransitionData[]> {

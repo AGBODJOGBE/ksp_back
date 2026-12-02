@@ -4,6 +4,7 @@ import { AppModule } from '../src/app.module';
 import { notImplemented } from '../src/interfaces/grpc/not-implemented';
 import { ObligationGrpcController } from '../src/interfaces/grpc/obligation.controller';
 import { configSchema } from '../src/config';
+import { PermissionCatalogRegistrationService } from '../src/infrastructure/identity/permission-catalog-registration.service';
 import {
   RecoveryAdminGrpcController,
   RecoveryCreditorGrpcController,
@@ -27,6 +28,8 @@ describe('AppModule', () => {
     expect(moduleRef.get(RecoveryPartnerGrpcController)).toBeDefined();
     expect(moduleRef.get(RecoveryAdminGrpcController)).toBeDefined();
     expect(moduleRef.get(ObligationGrpcController)).toBeDefined();
+    // Catalogue des permissions (permission des partenaires) déclaré à identity au démarrage.
+    expect(moduleRef.get(PermissionCatalogRegistrationService)).toBeDefined();
     await moduleRef.close();
   });
 

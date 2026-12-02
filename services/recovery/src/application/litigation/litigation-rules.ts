@@ -1,9 +1,9 @@
-import { AppError, hasRole, requireUser } from '@ksp/platform';
+import { AppError, hasRole, permissionZones, requireUser } from '@ksp/platform';
 import { type LegalActType, type NoticeDeliveryMethod, type PaidStage } from '../../domain/litigation';
 import { type PartnerKind } from '../../domain/partner';
 import { CaseErrors } from '../cases/case-errors';
 import { type EvidenceActor } from '../cases/ports';
-import { GATEWAY_CALLERS, requireCaller, ROLES } from '../shared/access';
+import { GATEWAY_CALLERS, PARTNER_PERMISSION, requireCaller, ROLES } from '../shared/access';
 import { type PartnerRef } from './escalation.port';
 import { type LitigationCommit, type LitigationDeps, type PartnerRecord } from './litigation.ports';
 
@@ -38,12 +38,23 @@ export const LitigationErrors = {
     AppError.precondition('RECOVERY_CREDITOR_APPROVAL_REQUIRED', message),
 } as const;
 
-/** Partenaire connecté (relayé par la gateway) : son compte, avec un rôle d'huissier ou d'avocat. */
+/**
+ * Partenaire connecté (relayé par la gateway) : son compte, avec la permission de terrain
+ * `recovery.assignment.perform` (ADR-057 : identity ne l'écrit que dans les permissions du jeton
+ * d'une session des sites, `perms`, jamais dans ses rôles), valable partout ou dans une commune. Un
+ * jeton qui porte encore le rôle d'huissier ou d'avocat reste accepté. Ses seules assignations
+ * sont ensuite vérifiées par la fiche partenaire liée à son compte.
+ */
 export function requirePartnerUser(): { userId: string } {
   requireCaller(GATEWAY_CALLERS);
   const user = requireUser();
-  if (!PARTNER_ROLES.some((role) => hasRole(user, role))) {
-    throw AppError.forbidden('AUTH_FORBIDDEN', "Vous n'avez pas les droits nécessaires pour cette action.");
+  const permitted = permissionZones(user, PARTNER_PERMISSION);
+  const allowed =
+    permitted === 'all' || permitted.length > 0 || PARTNER_ROLES.some((role) => hasRole(user, role));
+  if (!allowed) {
+    throw AppError.forbidden('AUTH_FORBIDDEN', "Vous n'avez pas les droits nécessaires pour cette action.", {
+      permission: PARTNER_PERMISSION,
+    });
   }
   return { userId: user.userId };
 }

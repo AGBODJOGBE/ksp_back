@@ -42,10 +42,21 @@ export function stableId(...parts: readonly string[]): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
+const CURSOR = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Page d'une liste : 20 éléments par défaut, 100 au plus. Le curseur est l'identifiant (UUID) du
+ * dernier élément de la page précédente, d'où chaque liste reprend son ordre (contrat de la gateway :
+ * paramètre `cursor` au format UUID).
+ */
 export function requirePage(page: { limit?: number; cursor?: string } | undefined): PageRequest {
   const limit = page?.limit && page.limit > 0 ? page.limit : 20;
   if (limit > 100) throw RecoveryErrors.invalid('page.limit', '100 au plus.');
-  return { limit, cursor: page?.cursor || null };
+  const cursor = page?.cursor || null;
+  if (cursor !== null && !CURSOR.test(cursor)) {
+    throw RecoveryErrors.invalid('page.cursor', 'Valeur nextCursor de la page précédente attendue.');
+  }
+  return { limit, cursor: cursor?.toLowerCase() ?? null };
 }
 
 /**

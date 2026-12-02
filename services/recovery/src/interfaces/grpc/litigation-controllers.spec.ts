@@ -70,7 +70,13 @@ describe('contentieux : adaptateurs gRPC (lot R5)', () => {
 
     const listed = await asPartner(BAILIFF_USER_ID, () => partner.listMyAssignments({ statuses: [] }));
     expect(listed.assignments).toEqual([
-      expect.objectContaining({ id: assignment.assignment.id, caseNumber: record.number, status: 'active' }),
+      expect.objectContaining({
+        id: assignment.assignment.id,
+        caseNumber: record.number,
+        status: 'active',
+        debtorName: 'SARL Bénin Négoce',
+        amountDue: xof(750_000),
+      }),
     ]);
     const file = await asPartner(BAILIFF_USER_ID, () =>
       partner.getMyAssignment({ assignmentId: assignment.assignment.id }),
@@ -102,6 +108,47 @@ describe('contentieux : adaptateurs gRPC (lot R5)', () => {
       nextStepDate: '',
       fileId: ACT_FILE,
     });
+    // Somme encaissée : date limite du virement à KSP dans la réponse, puis relue pour la mission.
+    const declared = await asPartner(BAILIFF_USER_ID, () =>
+      partner.declarePartnerCollection({
+        assignmentId: assignment.assignment.id,
+        idempotencyKey: 'collect-grpc-0001',
+        amount: xof(20_000),
+        receivedOn: '2026-12-07',
+        proofFileId: '',
+        note: '',
+      }),
+    );
+    expect(declared.payment).toMatchObject({
+      source: 'partner',
+      transferBy: expect.stringMatching(/^2026-12-1\d$/),
+    });
+    const collections = await asPartner(BAILIFF_USER_ID, () =>
+      partner.listMyAssignmentCollections({ assignmentId: assignment.assignment.id }),
+    );
+    expect(collections).toEqual({
+      payments: [
+        expect.objectContaining({ id: declared.payment!.id, transferBy: declared.payment!.transferBy }),
+      ],
+      nextCursor: '',
+    });
+    const shown = file.file!.documents[0]!;
+    const url = await asPartner(BAILIFF_USER_ID, () =>
+      partner.getAssignmentDocumentUrl({ assignmentId: assignment.assignment.id, caseDocumentId: shown.id }),
+    );
+    expect(url).toEqual({
+      url: expect.stringContaining('https://files.ksp.bj/'),
+      expiresAt: expect.any(String),
+    });
+    const creditorUrl = await asCreditor(() =>
+      creditor.getMyCaseDocumentUrl({ caseId: record.id, caseDocumentId: shown.id }),
+    );
+    expect(creditorUrl.url).toBe(url.url);
+    const staffUrl = await asLegal(world, () =>
+      admin.getCaseDocumentUrl({ caseId: record.id, caseDocumentId: shown.id }),
+    );
+    expect(staffUrl.url).toBe(url.url);
+
     const card = await asLegal(world, () =>
       admin.exportCaseJournal({ caseId: record.id, idempotencyKey: 'export-grpc-1' }),
     );

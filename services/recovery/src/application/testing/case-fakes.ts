@@ -29,6 +29,7 @@ import {
   type StaffScope,
   type StageTransitionData,
   type StoredCreditorPreferences,
+  mandateStatusOf,
 } from '../cases/ports';
 import {
   type Directory,
@@ -66,6 +67,7 @@ export function summaryOf(record: RecoveryCaseRecord): CaseSummaryRecord {
     submittedAt: record.submittedAt,
     infoRequestedAt: record.infoRequestedAt,
     lastActionAt: record.lastActionAt,
+    mandateStatus: mandateStatusOf(record.mandate),
   };
 }
 
@@ -236,11 +238,11 @@ export class MemoryCaseQueries implements CaseQueries {
     const all = [...this.repository.cases.values()]
       .filter((record) => this.matches(record, filter))
       .sort((a, b) => b.number.localeCompare(a.number));
-    const start = page.cursor ? all.findIndex((record) => record.number === page.cursor) + 1 : 0;
-    const items = all.slice(start, start + page.limit);
+    const start = page.cursor ? all.findIndex((record) => record.id === page.cursor) + 1 : 0;
+    const items = page.cursor && start === 0 ? [] : all.slice(start, start + page.limit);
     return {
       items: items.map(summaryOf),
-      nextCursor: start + page.limit < all.length ? items[items.length - 1]!.number : null,
+      nextCursor: items.length > 0 && start + page.limit < all.length ? items[items.length - 1]!.id : null,
       total: all.length,
     };
   }

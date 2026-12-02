@@ -24,6 +24,7 @@ import {
   type SettingsStore,
   type StoredPricingRule,
 } from './ports';
+import { requirePage } from './cases/case-rules';
 import { loadSettings } from './settings.use-cases';
 import {
   BACKOFFICE_MFA_SECONDS,
@@ -197,15 +198,6 @@ async function requireRule(rules: PricingRuleStore, id: string): Promise<StoredP
   const found = await rules.find(id);
   if (!found) throw RecoveryErrors.pricingRuleNotFound();
   return found;
-}
-
-function requirePage(page: { limit?: number; cursor?: string } | undefined): {
-  limit: number;
-  cursor: string | null;
-} {
-  const limit = page?.limit && page.limit > 0 ? page.limit : 20;
-  if (limit > 100) throw RecoveryErrors.invalid('page.limit', '100 au plus.');
-  return { limit, cursor: page?.cursor || null };
 }
 
 export class ListPricingRulesUseCase {

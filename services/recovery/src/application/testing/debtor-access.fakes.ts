@@ -102,6 +102,7 @@ export class MemoryDebtorAccessStore implements DebtorAccessStore {
       accessId: session.accessId,
       caseId: access.caseId,
       debtorId: access.debtorId,
+      createdAt: session.createdAt,
       expiresAt: session.expiresAt,
       revokedAt: session.revokedAt,
       accessRevokedAt: access.link.revokedAt,

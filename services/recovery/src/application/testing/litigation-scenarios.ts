@@ -10,6 +10,7 @@ import {
   caseOf,
   LEGAL_OFFICER_ID,
 } from './amicable-scenarios';
+import { PARTNER_PERMISSION } from '../shared/access';
 import { asCreditor, CREDITOR_ID } from './fakes';
 import { type MemoryLitigationStore } from './litigation-fakes';
 import { MemoryPaymentLinks, type MemoryMoneyStore, MoneyWallet } from './money-fakes';
@@ -44,7 +45,23 @@ export function litigationWorld() {
 export type LitigationWorld = ReturnType<typeof litigationWorld>;
 
 /** Partenaire connecté (huissier ou avocat), sans double authentification. */
-export function asPartner<T>(userId: string, fn: () => Promise<T>, role = 'recovery_bailiff'): Promise<T> {
+/** Droits du partenaire dans son jeton : par défaut, comme identity les écrit (ADR-057). */
+export type PartnerGrant =
+  | { kind: 'permission' }
+  | { kind: 'zone_permission'; zone: string }
+  | { kind: 'role'; role: string }
+  | { kind: 'none' };
+
+/**
+ * Partenaire connecté : session des sites (rôle client seul), permission `recovery.assignment.perform`
+ * dans les permissions du jeton ; ou, pour les tests de compatibilité et de refus, son seul rôle,
+ * la permission dans une commune, ou rien.
+ */
+export function asPartner<T>(
+  userId: string,
+  fn: () => Promise<T>,
+  grant: PartnerGrant = { kind: 'permission' },
+): Promise<T> {
   return runWithContext(
     {
       correlationId: 'c-test',
@@ -53,8 +70,15 @@ export function asPartner<T>(userId: string, fn: () => Promise<T>, role = 'recov
         userId,
         sessionId: 's-test',
         activeContext: 'personal',
-        roles: [{ role, scopeType: 'domain', scopeId: 'recovery' }],
+        roles:
+          grant.kind === 'role'
+            ? [{ role: grant.role, scopeType: 'domain', scopeId: 'recovery' }]
+            : [{ role: 'customer', scopeType: 'personal' }],
         mfa: false,
+        ...(grant.kind === 'permission' ? { permissions: [PARTNER_PERMISSION] } : {}),
+        ...(grant.kind === 'zone_permission'
+          ? { zonePermissions: { [grant.zone]: [PARTNER_PERMISSION] } }
+          : {}),
       },
     },
     fn,
