@@ -27,6 +27,16 @@ const CASE_WORKERS = [
 ] as const;
 /** Recevabilité, affectation, accords, clôture. */
 const SUPERVISORS = ['recovery_supervisor', 'recovery_admin', 'super_admin'] as const;
+/**
+ * Proposition d'échéancier du débiteur et lien du débiteur remplacé (ADR-061 amendé) : le chargé du
+ * dossier, le superviseur, les administrateurs.
+ */
+const AGENTS_AND_SUPERVISORS = [
+  'recovery_agent',
+  'recovery_supervisor',
+  'recovery_admin',
+  'super_admin',
+] as const;
 /** Changement d'étape. */
 const SUPERVISORS_AND_LEGAL = [
   'recovery_supervisor',
@@ -524,6 +534,19 @@ export const RECOVERY_ROUTES = [
     idempotencyKey: 'required',
   },
   {
+    operationId: 'recoveryAdminRenewDebtorLink',
+    method: 'POST',
+    path: '/api/v1/admin/recovery/cases/{id}/debtor-link-renewals',
+    grpc: `${ADMIN}/RenewDebtorLink`,
+    access: {
+      level: 'authenticated',
+      anyRole: AGENTS_AND_SUPERVISORS,
+      recentMfaSeconds: BACKOFFICE_MFA_SECONDS,
+    },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+  },
+  {
     operationId: 'recoveryAdminAddNote',
     method: 'POST',
     path: '/api/v1/admin/recovery/cases/{id}/notes',
@@ -550,6 +573,20 @@ export const RECOVERY_ROUTES = [
     access: { level: 'authenticated', anyRole: SUPERVISORS, recentMfaSeconds: BACKOFFICE_MFA_SECONDS },
     rateLimit: 'authenticated',
     requiresKnownClient: false,
+  },
+  {
+    operationId: 'recoveryAdminReviewDebtorPaymentPlan',
+    method: 'POST',
+    path: '/api/v1/admin/recovery/payment-plans/{id}/review',
+    grpc: `${ADMIN}/ReviewDebtorPaymentPlan`,
+    access: {
+      level: 'authenticated',
+      anyRole: AGENTS_AND_SUPERVISORS,
+      recentMfaSeconds: BACKOFFICE_MFA_SECONDS,
+    },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+    idempotencyKey: 'required',
   },
   {
     operationId: 'recoveryAdminProposeSettlement',

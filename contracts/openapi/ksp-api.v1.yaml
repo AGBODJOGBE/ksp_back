@@ -22890,6 +22890,120 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/recovery/payment-plans/{id}/review:
+    post:
+      tags:
+        - Recouvrement (back-office)
+      operationId: recoveryAdminReviewDebtorPaymentPlan
+      summary: Répondre à une proposition d'échéancier du débiteur
+      description: "Toute proposition du débiteur attend le chargé du dossier (ou le superviseur, l'administrateur) : validée (dans le barème, signature du débiteur ; hors barème, superviseur puis créancier, ou directement le créancier si un superviseur la valide), refusée avec un motif montré au débiteur, ou remplacée par une contre-proposition du chargé (counterProposalOf), qui suit le circuit d'une proposition du chargé. Refus et contre-proposition : message au débiteur avec son lien. Réponse : la proposition validée ou refusée, ou la contre-proposition."
+      x-ksp-grpc: ksp.recovery.v1.RecoveryAdminService/ReviewDebtorPaymentPlan
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-roles:
+        - recovery_agent
+        - recovery_supervisor
+        - recovery_admin
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RecoveryId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryDebtorPlanReviewRequest'
+            example:
+              decision: approve
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryPaymentPlan'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/recovery/cases/{id}/debtor-link-renewals:
+    post:
+      tags:
+        - Recouvrement (back-office)
+      operationId: recoveryAdminRenewDebtorLink
+      summary: Remplacer le lien personnel du débiteur
+      description: "ADR-061 amendé : le lien du débiteur est le même dans tous les messages jusqu'à la clôture ; à la demande du chargé, il est remplacé (l'ancien révoqué avec ses sessions) et le nouveau part avec le prochain message. Le jeton n'est jamais rendu. Débiteur inconnu dans le dossier : 404 RECOVERY_CASE_NOT_FOUND ; dossier ni actif ni suspendu : RECOVERY_INVALID_TRANSITION."
+      x-ksp-grpc: ksp.recovery.v1.RecoveryAdminService/RenewDebtorLink
+      x-ksp-access: authenticated
+      x-ksp-rate-limit: authenticated
+      x-ksp-roles:
+        - recovery_agent
+        - recovery_supervisor
+        - recovery_admin
+        - super_admin
+      x-ksp-mfa-max-age: 43200
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/RecoveryId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoveryDebtorLinkRenewalRequest'
+            example:
+              debtorId: 0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d7001
+              reason: Lien transmis par erreur à un tiers
+      responses:
+        '200':
+          description: Succès
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/X-Correlation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecoveryDebtorLinkRenewal'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
   /api/v1/admin/recovery/cases/{id}/settlements:
     post:
       tags:
@@ -38665,6 +38779,25 @@ components:
         createdAt:
           type: string
           format: date-time
+        counterProposalOf:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: Contre-proposition du chargé — proposition du débiteur qu'elle remplace (close en cancelled).
+        awaiting:
+          description: "Qui doit agir sur un échéancier en cours d'accord : agent (proposition du débiteur à valider par le chargé, « en attente de validation »), supervisor (hors barème), creditor (pending_creditor), debtor_signature (protocole envoyé à la signature) ; null sinon."
+          enum:
+            - agent
+            - supervisor
+            - creditor
+            - debtor_signature
+            - null
+        rejectionReason:
+          type:
+            - string
+            - 'null'
+          description: Motif du refus d'une proposition du débiteur par le chargé, montré au débiteur.
     RecoveryPromise:
       type: object
       additionalProperties: false
@@ -40362,6 +40495,7 @@ components:
         - creditorName
         - phoneMasked
         - linkExpiresAt
+        - linkValidUntilClosure
       properties:
         creditorName:
           type: string
@@ -40371,6 +40505,10 @@ components:
         linkExpiresAt:
           type: string
           format: date-time
+          description: "Fin de validité du lien : dossier clos, fin de la lecture seule. Dossier en cours (linkValidUntilClosure) : le lien vaut jusqu'à la clôture et cette date vaut 9999-12-31T23:59:59.999Z."
+        linkValidUntilClosure:
+          type: boolean
+          description: Lien valable tant que le dossier est ouvert (actif ou suspendu), sans date de fin (ADR-061 amendé).
     RecoveryDebtorCodeSent:
       type: object
       additionalProperties: false
@@ -41242,6 +41380,58 @@ components:
         note:
           type: string
           maxLength: 1000
+    RecoveryDebtorPlanReviewRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - decision
+      properties:
+        decision:
+          enum:
+            - approve
+            - reject
+            - counter_propose
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 500
+          description: Motif du refus (obligatoire pour reject), montré au débiteur dans son espace.
+        terms:
+          $ref: '#/components/schemas/RecoveryPlanTerms'
+        note:
+          type: string
+          maxLength: 1000
+          description: Note interne du chargé.
+    RecoveryDebtorLinkRenewalRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - debtorId
+      properties:
+        debtorId:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          maxLength: 500
+          description: Raison du remplacement, écrite au journal de preuve.
+    RecoveryDebtorLinkRenewal:
+      type: object
+      additionalProperties: false
+      required:
+        - debtorId
+        - renewedAt
+        - previousRevoked
+      properties:
+        debtorId:
+          type: string
+          format: uuid
+        renewedAt:
+          type: string
+          format: date-time
+        previousRevoked:
+          type: boolean
+          description: Un lien actif a été révoqué avec ses sessions.
     RecoverySettlementRequest:
       type: object
       additionalProperties: false
@@ -42166,6 +42356,8 @@ components:
           type: integer
           minimum: 7
           maximum: 90
+          deprecated: true
+          description: Obsolète, sans effet (ADR-061 amendé) — le lien du débiteur vaut jusqu'à la clôture du dossier. Gardé pour la compatibilité, toujours dans ses bornes.
         remittanceBusinessDays:
           type: integer
           minimum: 1
@@ -42198,6 +42390,37 @@ components:
           type: integer
           minimum: 1
           maximum: 24
+        amicableSequence:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: 'Séquence de la relance amiable (message J0, appel J3, courrier ou e-mail J7, appel J14 par défaut) : jours strictement croissants, dans la durée de la relance amiable (0 à amicableDurationDays - 1), sinon RECOVERY_SETTING_OUT_OF_BOUNDS. Toujours rendue ; absente de la demande : inchangée.'
+          items:
+            $ref: '#/components/schemas/RecoveryAmicableStep'
+        installmentReminderDaysBefore:
+          type: integer
+          minimum: 0
+          maximum: 15
+          description: 'Rappel avant chaque échéance, en jours (3 par défaut ; 0 : pas de rappel avant, seulement le jour même). Toujours rendu ; absent de la demande : inchangé.'
+    RecoveryAmicableStep:
+      type: object
+      additionalProperties: false
+      required:
+        - offsetDays
+        - action
+      properties:
+        offsetDays:
+          type: integer
+          minimum: 0
+          maximum: 89
+          description: Jour de l'action après l'entrée en relance amiable (J0, J3…).
+        action:
+          description: 'message (part seul), call, letter_or_email (e-mail seul si le débiteur en a un, sinon courrier du chargé), visit.'
+          enum:
+            - message
+            - call
+            - letter_or_email
+            - visit
     RecoverySettingsView:
       type: object
       additionalProperties: false

@@ -1,4 +1,10 @@
 import { type ContactWindow, contactWindowProblems } from './contact-policy';
+import {
+  AMICABLE_ACTIONS,
+  type AmicableAction,
+  type AmicableStep,
+  DEFAULT_AMICABLE_SEQUENCE,
+} from './progression';
 
 /**
  * Réglages du Recouvrement, modifiables au back-office (cahier des charges, partie 17.1). Noms et bornes
@@ -33,7 +39,10 @@ export interface RecoverySettings {
   prescriptionAlertDays: number;
   /** Plage de contact du débiteur (partie 2, décision 6) : 08:00 – 19:00, du lundi au samedi. */
   contactWindow: ContactWindow;
-  /** Validité du lien du débiteur (partie 7) : 30 jours. */
+  /**
+   * Obsolète, sans effet (ADR-061 amendé le 2026-12-01) : le lien du débiteur vaut jusqu'à la clôture
+   * du dossier. Gardé dans le contrat (on n'y retire rien), toujours contrôlé dans ses bornes.
+   */
   debtorLinkDays: number;
   /** Jours ouvrés au plus pour reverser au créancier (R-CO-03) : 5. */
   remittanceBusinessDays: number;
@@ -47,9 +56,16 @@ export interface RecoverySettings {
   debtorSessionMinutes: number;
   /** Mois sans contact possible avant de classer « irrecouvrable » (R-PR-10) : 6. */
   unrecoverableAfterMonths: number;
+  /**
+   * Rappel avant chaque échéance, en jours (R-EC-03) : 3 ; 0 = pas de rappel avant, seulement le
+   * jour même.
+   */
+  installmentReminderDaysBefore: number;
+  /** Séquence de la relance amiable (étape 3) : message J0, appel J3, courrier ou e-mail J7, appel J14. */
+  amicableSequence: readonly AmicableStep[];
 }
 
-export type NumericSetting = Exclude<keyof RecoverySettings, 'contactWindow'>;
+export type NumericSetting = Exclude<keyof RecoverySettings, 'contactWindow' | 'amicableSequence'>;
 
 export const DEFAULT_SETTINGS: RecoverySettings = {
   minimumCaseAmount: 25_000,
@@ -72,6 +88,8 @@ export const DEFAULT_SETTINGS: RecoverySettings = {
   partnerSilenceAlertDays: 15,
   debtorSessionMinutes: 30,
   unrecoverableAfterMonths: 6,
+  installmentReminderDaysBefore: 3,
+  amicableSequence: DEFAULT_AMICABLE_SEQUENCE,
 };
 
 /** Bornes du contrat (partie 17.1 pour ceux qu'elle cite). */
@@ -95,15 +113,17 @@ export const SETTING_BOUNDS: Record<NumericSetting, readonly [number, number]> =
   partnerSilenceAlertDays: [3, 60],
   debtorSessionMinutes: [5, 120],
   unrecoverableAfterMonths: [1, 24],
+  installmentReminderDaysBefore: [0, 15],
 };
+
+/** Étapes de la séquence de relance amiable : 1 à 20. */
+export const AMICABLE_SEQUENCE_MAX_STEPS = 20;
 
 /**
  * Valeurs fixées par le cahier des charges ou les ADR, absentes des réglages du contrat : passées en
  * paramètre aux règles comme les réglages, elles deviendraient réglables par un ajout au contrat.
  */
 export const FIXED_RULES = {
-  /** Rappel avant chaque échéance, en jours (R-EC-03). */
-  installmentReminderDaysBefore: 3,
   /** Jours ouvrés laissés au partenaire pour virer à KSP ce qu'il a encaissé (R-HU-05). */
   partnerTransferBusinessDays: 5,
   /** Jours après l'arrêt pendant lesquels un paiement direct reste commissionné (R-PR-06, décision 4). */
@@ -130,7 +150,39 @@ export function mergeSettings(current: RecoverySettings, patch: Partial<Recovery
   return merged;
 }
 
-/** Problèmes de réglages (`RECOVERY_SETTING_OUT_OF_BOUNDS`) : entier hors bornes, plage de contact. Vide = valide. */
+/**
+ * Problèmes de la séquence de relance amiable : 1 à 20 étapes, actions connues, jours entiers
+ * strictement croissants (une action par jour), dans la durée de la relance (J0 à durée - 1).
+ * `durationDays` null : durée elle-même invalide, la borne haute n'est pas contrôlée.
+ */
+export function amicableSequenceProblems(
+  sequence: readonly AmicableStep[],
+  durationDays: number | null,
+): string[] {
+  const problems: string[] = [];
+  if (sequence.length < 1 || sequence.length > AMICABLE_SEQUENCE_MAX_STEPS) {
+    problems.push(`de 1 à ${AMICABLE_SEQUENCE_MAX_STEPS} étapes`);
+  }
+  if (sequence.some((step) => !AMICABLE_ACTIONS.includes(step.action as AmicableAction))) {
+    problems.push(`actions parmi ${AMICABLE_ACTIONS.join(', ')}`);
+  }
+  if (sequence.some((step) => !Number.isSafeInteger(step.offsetDays) || step.offsetDays < 0)) {
+    problems.push('jours entiers, à partir de 0');
+  } else if (
+    sequence.some((step, index) => index > 0 && step.offsetDays <= sequence[index - 1]!.offsetDays)
+  ) {
+    problems.push('jours strictement croissants');
+  }
+  if (durationDays !== null && sequence.some((step) => step.offsetDays >= durationDays)) {
+    problems.push(`jours dans la durée de la relance amiable (0 à ${durationDays - 1})`);
+  }
+  return problems;
+}
+
+/**
+ * Problèmes de réglages (`RECOVERY_SETTING_OUT_OF_BOUNDS`) : entier hors bornes, plage de contact,
+ * séquence de la relance amiable. Vide = valide.
+ */
 export function settingsProblems(settings: RecoverySettings): string[] {
   const problems: string[] = [];
   for (const key of Object.keys(SETTING_BOUNDS) as NumericSetting[]) {
@@ -140,5 +192,15 @@ export function settingsProblems(settings: RecoverySettings): string[] {
       problems.push(`${key} doit être un entier de ${min} à ${max}`);
     }
   }
-  return [...problems, ...contactWindowProblems(settings.contactWindow).map((p) => `contactWindow : ${p}`)];
+  const [minDuration, maxDuration] = SETTING_BOUNDS.amicableDurationDays;
+  const duration = settings.amicableDurationDays;
+  const validDuration =
+    Number.isSafeInteger(duration) && duration >= minDuration && duration <= maxDuration ? duration : null;
+  return [
+    ...problems,
+    ...contactWindowProblems(settings.contactWindow).map((p) => `contactWindow : ${p}`),
+    ...amicableSequenceProblems(settings.amicableSequence, validDuration).map(
+      (p) => `amicableSequence : ${p}`,
+    ),
+  ];
 }

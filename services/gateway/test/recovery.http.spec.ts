@@ -225,6 +225,66 @@ describe('gateway → recovery', () => {
       expect(recovery.stub.calls).toHaveLength(0);
     });
 
+    it('proposition du débiteur et lien du débiteur : chargé et superviseurs seulement, champs transmis', async () => {
+      const PLAN = `/api/v1/admin/recovery/payment-plans/${RECOVERY_ID}/review`;
+      const RENEWAL = `${CASE}/debtor-link-renewals`;
+      const http = () => request(app.getHttpServer());
+      // Ni la finance ni le juriste ; la clé d'idempotence est exigée pour une réponse au débiteur.
+      for (const [req, bearer] of [
+        [() => http().post(PLAN), await staff(['finance_officer'])],
+        [() => http().post(PLAN), await staff(['legal_officer'])],
+        [() => http().post(RENEWAL), await staff(['finance_officer'])],
+      ] as const) {
+        const res = await backoffice(req().set('Idempotency-Key', 'cle-0192f1c4-0005'), bearer).send({});
+        expect(res.status).toBe(403);
+      }
+      const agent = await staff(['recovery_agent']);
+      const noKey = await backoffice(http().post(PLAN), agent).send({ decision: 'approve' });
+      expect(noKey.status).toBe(400);
+      const unknown = await backoffice(
+        http().post(PLAN).set('Idempotency-Key', 'cle-0192f1c4-0006'),
+        agent,
+      ).send({
+        decision: 'maybe',
+      });
+      expect(unknown.status).toBe(400);
+      expect(recovery.stub.calls).toHaveLength(0);
+
+      const counter = await backoffice(
+        http().post(PLAN).set('Idempotency-Key', 'cle-0192f1c4-0007'),
+        agent,
+      ).send({
+        decision: 'counter_propose',
+        terms: {
+          firstAmount: { amount: 100000, currency: 'XOF' },
+          firstDueDate: '2026-12-15',
+          rhythm: 'monthly',
+          installmentsCount: 5,
+        },
+      });
+      expect(counter.status).toBe(200);
+      expect(recovery.stub.last('reviewDebtorPaymentPlan')?.request).toMatchObject({
+        planId: RECOVERY_ID,
+        decision: 'counter_propose',
+        idempotencyKey: 'cle-0192f1c4-0007',
+        terms: { installmentsCount: 5, rhythm: 'monthly' },
+      });
+      expect(counter.body).toMatchObject({ id: RECOVERY_ID, awaiting: 'agent' });
+      expect(counter.body).toHaveProperty('counterProposalOf');
+
+      const renewal = await backoffice(http().post(RENEWAL), await staff(['recovery_supervisor'])).send({
+        debtorId: RECOVERY_ID,
+        reason: 'Lien transmis par erreur',
+      });
+      expect(renewal.status).toBe(200);
+      expect(recovery.stub.last('renewDebtorLink')?.request).toMatchObject({
+        caseId: RECOVERY_ID,
+        debtorId: RECOVERY_ID,
+        reason: 'Lien transmis par erreur',
+      });
+      expect(Object.keys(renewal.body).sort()).toEqual(['debtorId', 'previousRevoked', 'renewedAt']);
+    });
+
     it('partenaire : ses routes seulement, rôle transmis à recovery', async () => {
       const lawyer = await partner('recovery_lawyer');
       const res = await web(request(app.getHttpServer()).get('/api/v1/recovery/partner/assignments')).set(

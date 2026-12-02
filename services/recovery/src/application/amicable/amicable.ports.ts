@@ -22,7 +22,14 @@ import {
 import { type DebtorAccessPorts } from '../debtor-access/debtor-access.ports';
 import { type MoneyStore } from '../money/money.ports';
 import { type EscalationDecisions } from '../litigation/escalation.port';
-import { type AuditLog, type DebtorChannel, type DebtorMessage, type Holder, type Notifier } from '../ports';
+import {
+  type AuditLog,
+  type DebtorChannel,
+  type DebtorMessage,
+  type Holder,
+  type Notifier,
+  type PersonalData,
+} from '../ports';
 
 /**
  * Ports de la procédure amiable (lot R4) : contacts, promesses, échéanciers et leurs échéances,
@@ -91,9 +98,10 @@ export interface InstallmentRecord {
 }
 
 /**
- * Échéancier (6.1) et son protocole : proposé (en attente du superviseur s'il est hors barème, ou de la
- * signature du débiteur dès que `documentId` est posé), soumis au créancier, signé, soldé, rompu,
- * refusé ou annulé par une renégociation.
+ * Échéancier (6.1) et son protocole : proposé (proposition du débiteur en attente du chargé, en attente
+ * du superviseur s'il est hors barème, ou de la signature du débiteur dès que `documentId` est posé),
+ * soumis au créancier, signé, soldé, rompu, refusé, ou annulé par une renégociation ou une
+ * contre-proposition du chargé.
  */
 export interface PlanRecord {
   id: string;
@@ -124,6 +132,17 @@ export interface PlanRecord {
   /** Verrou optimiste de l'échéancier et de ses échéances. */
   version: number;
   installments: InstallmentRecord[];
+  /** Proposition du débiteur en attente du chargé du dossier (statut `proposed`). */
+  awaitingAgent: boolean;
+  /**
+   * Débiteur concerné (signataire) : auteur de la proposition, ou destinataire d'une contre-proposition ;
+   * null : celui de `proposedBy` s'il est débiteur, sinon le débiteur principal.
+   */
+  debtorId: string | null;
+  /** Contre-proposition du chargé : proposition du débiteur qu'elle remplace. */
+  counterProposalOf: string | null;
+  /** Motif du refus d'une proposition du débiteur par le chargé, montré au débiteur. */
+  rejectionReason: string | null;
 }
 
 /**
@@ -189,7 +208,10 @@ export type MessagePurpose =
   | 'amicable_step'
   | 'promise_followup'
   | 'installment_reminder'
+  | 'installment_missed'
   | 'plan_confirmed'
+  | 'plan_rejected'
+  | 'plan_countered'
   | 'formal_notice'
   | 'manual';
 
@@ -284,6 +306,17 @@ export interface WorkQueueRow {
   note: string;
 }
 
+/**
+ * Note d'un échéancier à valider (« Ma journée ») : qui doit le valider, puis le message du débiteur ou
+ * la note du chargé qui l'accompagne.
+ */
+export function planToValidateNote(awaitingAgent: boolean, note: string | null): string {
+  const what = awaitingAgent
+    ? 'Proposition d’échéancier du débiteur à valider'
+    : 'Échéancier hors barème à valider par le superviseur';
+  return note ? `${what} : « ${note} »` : what;
+}
+
 /** Dossier en relance amiable : début de l'étape, contacts sortants depuis, pas déjà partis seuls. */
 export interface AmicableFollowUp {
   caseId: string;
@@ -372,6 +405,8 @@ export interface AmicableDeps extends CaseDeps {
   audit: AuditLog;
   notifier: Notifier;
   debtorAccess: DebtorAccessPorts;
+  /** Chiffrement du jeton du lien du débiteur (ADR-063), gardé pour le renvoyer à chaque message. */
+  personalData: PersonalData;
   documentCancellation: DocumentCancellation;
   amicableOptions: AmicableOptions;
   /** Contestations du débiteur (lot R3), lues pour la décision `dispute_response`. */

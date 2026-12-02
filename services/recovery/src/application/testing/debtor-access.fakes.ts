@@ -25,7 +25,7 @@ interface MemorySession {
   revokedAt: Date | null;
 }
 
-/** Liens et sessions : comme en base, seules les empreintes des jetons sont gardées. */
+/** Liens et sessions : comme en base, empreintes des jetons et jeton du lien chiffré. */
 export class MemoryDebtorAccessStore implements DebtorAccessStore {
   readonly rows = new Map<string, { tokenHash: string; access: StoredDebtorAccess }>();
   readonly sessions = new Map<string, MemorySession>();
@@ -35,7 +35,22 @@ export class MemoryDebtorAccessStore implements DebtorAccessStore {
     return row ? structuredClone(row.access) : null;
   }
 
-  async issue(access: NewDebtorAccess): Promise<{ replaced: number }> {
+  async issue(
+    access: NewDebtorAccess,
+    keep?: (active: StoredDebtorAccess) => boolean,
+  ): Promise<{ replaced: number; kept: StoredDebtorAccess | null }> {
+    const active = [...this.rows.values()]
+      .map((row) => row.access)
+      .filter(
+        (candidate) =>
+          candidate.caseId === access.caseId &&
+          candidate.debtorId === access.debtorId &&
+          candidate.link.revokedAt === null,
+      );
+    if (keep && active.length === 1 && keep(structuredClone(active[0]!))) {
+      return { replaced: 0, kept: structuredClone(active[0]!) };
+    }
+    if (keep && active.length > 1) for (const candidate of active) keep(structuredClone(candidate));
     const replaced = await this.revoke(
       { caseId: access.caseId, debtorId: access.debtorId },
       access.link.issuedAt,
@@ -47,13 +62,15 @@ export class MemoryDebtorAccessStore implements DebtorAccessStore {
         caseId: access.caseId,
         debtorId: access.debtorId,
         link: { ...access.link },
+        tokenEnc: access.tokenEnc,
+        contactsFingerprint: access.contactsFingerprint,
         code: null,
         codeSentAt: null,
         codesSent: 0,
         attempts: { failures: 0, lockedUntil: null },
       },
     });
-    return { replaced };
+    return { replaced, kept: null };
   }
 
   async revoke(scope: { caseId: string; debtorId?: string }, at: Date): Promise<number> {
@@ -73,7 +90,11 @@ export class MemoryDebtorAccessStore implements DebtorAccessStore {
   async restrict(scope: { caseId: string }, until: Date, at: Date): Promise<number> {
     let restricted = 0;
     for (const { access } of this.rows.values()) {
-      if (access.caseId !== scope.caseId || access.link.revokedAt !== null || access.link.expiresAt <= at) {
+      if (
+        access.caseId !== scope.caseId ||
+        access.link.revokedAt !== null ||
+        (access.link.expiresAt !== null && access.link.expiresAt <= at)
+      ) {
         continue;
       }
       access.link.expiresAt = until;
@@ -105,6 +126,7 @@ export class MemoryDebtorAccessStore implements DebtorAccessStore {
       expiresAt: session.expiresAt,
       revokedAt: session.revokedAt,
       accessRevokedAt: access.link.revokedAt,
+      contactsFingerprint: access.contactsFingerprint,
     };
   }
 
@@ -189,6 +211,11 @@ export class FakeDebtorSecrets implements DebtorSecrets {
   codeMatches(accessId: string, code: string, hash: string): boolean {
     this.comparisons += 1;
     return this.hashCode(accessId, code) === hash;
+  }
+  fingerprint(parts: readonly string[]): string {
+    return createHash('sha256')
+      .update([...parts].sort().join('\n'))
+      .digest('hex');
   }
 }
 

@@ -390,6 +390,15 @@ model PaymentPlan {
   reviewedBy         String?   @map("reviewed_by") @db.Uuid
   reviewedAt         DateTime? @map("reviewed_at") @db.Timestamptz(3)
   version            Int       @default(0)
+  /// Proposition du débiteur en attente du chargé du dossier (statut proposed, contrat : awaiting agent).
+  awaitingAgent      Boolean   @default(false) @map("awaiting_agent")
+  /// Débiteur concerné : auteur de la proposition, ou destinataire d'une contre-proposition ; null :
+  /// débiteur principal.
+  debtorId           String?   @map("debtor_id") @db.Uuid
+  /// Contre-proposition du chargé : proposition du débiteur qu'elle remplace.
+  counterProposalOf  String?   @map("counter_proposal_of") @db.Uuid
+  /// Motif du refus d'une proposition du débiteur par le chargé, montré au débiteur.
+  rejectionReason    String?   @map("rejection_reason")
 
   case         RecoveryCase  @relation(fields: [caseId], references: [id], onDelete: Cascade)
   installments Installment[]
@@ -942,22 +951,30 @@ model CommissionInvoice {
   @@map("commission_invoices")
 }
 
-/// Lien personnel du débiteur (ADR-061) : jeton aléatoire dont seule l'empreinte est gardée, code
-/// envoyé à chaque ouverture (empreinte HMAC), blocage après 5 codes faux.
+/// Lien personnel du débiteur (ADR-061, amendé le 2026-12-01) : jeton aléatoire retrouvé par son
+/// empreinte et gardé chiffré pour renvoyer le même lien, code envoyé à chaque ouverture (empreinte
+/// HMAC), blocage après 5 codes faux.
 model DebtorAccess {
-  id             String    @id @db.Uuid
-  caseId         String    @map("case_id") @db.Uuid
-  debtorId       String    @map("debtor_id") @db.Uuid
-  tokenHash      String    @unique @map("token_hash")
-  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
-  revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(3)
-  codeHash       String?   @map("code_hash")
-  codeExpiresAt  DateTime? @map("code_expires_at") @db.Timestamptz(3)
-  codeSentAt     DateTime? @map("code_sent_at") @db.Timestamptz(3)
-  codesSentCount Int       @default(0) @map("codes_sent_count")
-  failedAttempts Int       @default(0) @map("failed_attempts")
-  lockedUntil    DateTime? @map("locked_until") @db.Timestamptz(3)
-  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  id                  String    @id @db.Uuid
+  caseId              String    @map("case_id") @db.Uuid
+  debtorId            String    @map("debtor_id") @db.Uuid
+  tokenHash           String    @unique @map("token_hash")
+  /// Fin de validité : null tant que le dossier est ouvert (ADR-061 amendé), fin de la lecture seule
+  /// après la clôture.
+  expiresAt           DateTime? @map("expires_at") @db.Timestamptz(3)
+  revokedAt           DateTime? @map("revoked_at") @db.Timestamptz(3)
+  /// Jeton chiffré (ADR-063, contexte debtor_accesses.token:<id>) : le même lien dans chaque message.
+  /// Null pour un lien antérieur à l'amendement d'ADR-061, remplacé au message suivant.
+  tokenEnc            String?   @map("token_enc")
+  /// Empreinte des index aveugles des téléphones et e-mails du débiteur à l'émission.
+  contactsFingerprint String?   @map("contacts_fingerprint")
+  codeHash            String?   @map("code_hash")
+  codeExpiresAt       DateTime? @map("code_expires_at") @db.Timestamptz(3)
+  codeSentAt          DateTime? @map("code_sent_at") @db.Timestamptz(3)
+  codesSentCount      Int       @default(0) @map("codes_sent_count")
+  failedAttempts      Int       @default(0) @map("failed_attempts")
+  lockedUntil         DateTime? @map("locked_until") @db.Timestamptz(3)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   case     RecoveryCase    @relation(fields: [caseId], references: [id], onDelete: Cascade)
   sessions DebtorSession[]

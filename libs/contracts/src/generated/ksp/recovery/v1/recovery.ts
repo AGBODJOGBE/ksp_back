@@ -202,6 +202,16 @@ export interface PaymentPlan {
   signedAt: string;
   missedCount: number;
   createdAt: string;
+  /** Contre-proposition du chargé : proposition du débiteur qu'elle remplace (close en "cancelled"). */
+  counterProposalOf: string;
+  /**
+   * Qui doit agir sur un échéancier en cours d'accord : "agent" (proposition du débiteur à valider
+   * par le chargé : « en attente de validation »), "supervisor" (hors barème), "creditor"
+   * (pending_creditor), "debtor_signature" (protocole envoyé à la signature) ; vide sinon.
+   */
+  awaiting: string;
+  /** Motif du refus d'une proposition du débiteur par le chargé, montré au débiteur ; vide sinon. */
+  rejectionReason: string;
 }
 
 export interface PromiseToPay {
@@ -962,7 +972,13 @@ export interface OpenDebtorAccessResponse {
    * adresse e-mail masquée, le code part par e-mail (ADR-061).
    */
   phoneMasked: string;
+  /**
+   * Fin de validité du lien : dossier clos, fin de la lecture seule. Dossier en cours : le lien vaut
+   * jusqu'à la clôture (link_valid_until_closure) et cette date vaut "9999-12-31T23:59:59.999Z".
+   */
   linkExpiresAt: string;
+  /** Lien valable tant que le dossier est ouvert (actif ou suspendu), sans date de fin (ADR-061 amendé). */
+  linkValidUntilClosure: boolean;
 }
 
 export interface SendDebtorAccessCodeRequest {
@@ -1393,7 +1409,7 @@ export interface SendDebtorMessageRequest {
   debtorId: string;
   /**
    * Modèle validé du recouvrement : "reminder" (relance), "payment_link" (lien de l'espace du
-   * débiteur, renouvelé), "plan_reminder" (prochaine échéance), "callback_missed" (rappel manqué).
+   * débiteur), "plan_reminder" (prochaine échéance), "callback_missed" (rappel manqué).
    */
   template: string;
   /** "whatsapp", "sms" ou "email" ; vide = canal par défaut du débiteur. */
@@ -1403,6 +1419,20 @@ export interface SendDebtorMessageRequest {
 export interface SendDebtorMessageResponse {
   /** Entrée "message_sent" du journal, avec son statut de remise. */
   entry?: JournalEntry | undefined;
+}
+
+export interface RenewDebtorLinkRequest {
+  caseId: string;
+  debtorId: string;
+  /** Raison du remplacement, écrite au journal (500 caractères au plus) ; facultative. */
+  reason: string;
+}
+
+export interface RenewDebtorLinkResponse {
+  debtorId: string;
+  renewedAt: string;
+  /** Un lien actif a été révoqué avec ses sessions. */
+  previousRevoked: boolean;
 }
 
 export interface ProposePaymentPlanRequest {
@@ -1424,6 +1454,30 @@ export interface ApprovePaymentPlanRequest {
 }
 
 export interface ApprovePaymentPlanResponse {
+  plan?: PaymentPlan | undefined;
+}
+
+export interface ReviewDebtorPaymentPlanRequest {
+  /** Proposition du débiteur (awaiting "agent"). */
+  planId: string;
+  /** "approve", "reject" (motif obligatoire) ou "counter_propose" (conditions obligatoires). */
+  decision: string;
+  /** Motif du refus (3 à 500 caractères), montré au débiteur dans son espace. */
+  reason: string;
+  /** Conditions de la contre-proposition. */
+  terms?:
+    | PlanTerms
+    | undefined;
+  /** Note du chargé (1 000 caractères au plus). */
+  note: string;
+  idempotencyKey: string;
+}
+
+export interface ReviewDebtorPaymentPlanResponse {
+  /**
+   * Proposition du débiteur validée ou refusée ; contre-proposition : le nouvel échéancier
+   * (counter_proposal_of = la proposition du débiteur).
+   */
   plan?: PaymentPlan | undefined;
 }
 
@@ -1922,6 +1976,16 @@ export interface ContactWindow {
   days: number[];
 }
 
+/** Étape de la séquence de relance amiable : jour après l'entrée en relance (J0, J3…) et action. */
+export interface AmicableSequenceStep {
+  offsetDays: number;
+  /**
+   * "message" (part seul), "call", "letter_or_email" (e-mail seul si le débiteur en a un, sinon
+   * courrier du chargé), "visit".
+   */
+  action: string;
+}
+
 export interface ScoreWeights {
   debtAge: number;
   writtenAcknowledgment: number;
@@ -1944,7 +2008,15 @@ export interface RecoverySettings {
   creditorApprovalDays: number;
   disputeAnswerDays: number;
   prescriptionAlertDays: number;
-  contactWindow?: ContactWindow | undefined;
+  contactWindow?:
+    | ContactWindow
+    | undefined;
+  /**
+   * Obsolète, sans effet (ADR-061 amendé) : le lien du débiteur vaut jusqu'à la clôture du dossier.
+   * Gardé pour la compatibilité, toujours dans ses bornes (7 à 90).
+   *
+   * @deprecated
+   */
   debtorLinkDays: number;
   remittanceBusinessDays: number;
   closedCaseRetentionYears: number;
@@ -1957,7 +2029,20 @@ export interface RecoverySettings {
   debtorSessionMinutes: number;
   unrecoverableAfterMonths: number;
   updatedAt: string;
-  updatedBy?: Actor | undefined;
+  updatedBy?:
+    | Actor
+    | undefined;
+  /**
+   * Séquence de la relance amiable (message J0, appel J3, courrier ou e-mail J7, appel J14 par
+   * défaut) : 1 à 20 étapes, jours strictement croissants, dans la durée de la relance amiable
+   * (0 à amicable_duration_days - 1). Vide dans UpdateRecoverySettings : inchangée.
+   */
+  amicableSequence: AmicableSequenceStep[];
+  /**
+   * Rappel avant chaque échéance, en jours (0 à 15, 3 par défaut ; 0 : pas de rappel avant, seulement
+   * le jour même). Absent dans UpdateRecoverySettings : inchangé.
+   */
+  installmentReminderDaysBefore?: number | undefined;
 }
 
 export interface GetRecoverySettingsRequest {
@@ -2347,8 +2432,9 @@ export interface RecoveryDebtorServiceClient {
   ): Observable<SimulateDebtorPaymentPlanResponse>;
 
   /**
-   * Proposition : dans le barème, acceptée aussitôt et envoyée à la signature (lien de signature de
-   * document) ; hors barème, transmise au chargé.
+   * Proposition : toujours validée par le chargé du dossier (awaiting "agent", « en attente de
+   * validation ») ; validée dans le barème, elle part à la signature (lien de signature de document) ;
+   * hors barème, au superviseur puis au créancier. Refus ou contre-proposition : message au débiteur.
    */
 
   proposeDebtorPaymentPlan(
@@ -2454,8 +2540,9 @@ export interface RecoveryDebtorServiceController {
     | SimulateDebtorPaymentPlanResponse;
 
   /**
-   * Proposition : dans le barème, acceptée aussitôt et envoyée à la signature (lien de signature de
-   * document) ; hors barème, transmise au chargé.
+   * Proposition : toujours validée par le chargé du dossier (awaiting "agent", « en attente de
+   * validation ») ; validée dans le barème, elle part à la signature (lien de signature de document) ;
+   * hors barème, au superviseur puis au créancier. Refus ou contre-proposition : message au débiteur.
    */
 
   proposeDebtorPaymentPlan(
@@ -2663,11 +2750,19 @@ export interface RecoveryAdminServiceClient {
   /**
    * Message au débiteur depuis un modèle validé (action rapide de la fiche, relance amiable,
    * UC-RC-18) : envoyé par notification au téléphone ou à l'e-mail du débiteur, dans les plages de
-   * contact (RECOVERY_CONTACT_OUTSIDE_HOURS sinon), écrit au journal avec son statut de remise. Un
-   * modèle qui porte le lien du débiteur le renouvelle (nouveau jeton, l'ancien révoqué, ADR-061).
+   * contact (RECOVERY_CONTACT_OUTSIDE_HOURS sinon), écrit au journal avec son statut de remise. Le
+   * lien du débiteur est le même dans tous les messages, jusqu'à la clôture (ADR-061 amendé).
    */
 
   sendDebtorMessage(request: SendDebtorMessageRequest, metadata?: Metadata): Observable<SendDebtorMessageResponse>;
+
+  /**
+   * Lien du débiteur remplacé à la demande du chargé (ADR-061 amendé) : l'ancien est révoqué avec
+   * ses sessions, le nouveau part avec le prochain message. Débiteur inconnu dans le dossier :
+   * RECOVERY_CASE_NOT_FOUND ; dossier ni actif ni suspendu : RECOVERY_INVALID_TRANSITION.
+   */
+
+  renewDebtorLink(request: RenewDebtorLinkRequest, metadata?: Metadata): Observable<RenewDebtorLinkResponse>;
 
   /**
    * Échéancier négocié par le chargé (ou renégociation, une seule) ; hors barème : superviseur puis
@@ -2677,6 +2772,18 @@ export interface RecoveryAdminServiceClient {
   proposePaymentPlan(request: ProposePaymentPlanRequest, metadata?: Metadata): Observable<ProposePaymentPlanResponse>;
 
   approvePaymentPlan(request: ApprovePaymentPlanRequest, metadata?: Metadata): Observable<ApprovePaymentPlanResponse>;
+
+  /**
+   * Proposition du débiteur examinée par le chargé du dossier (ou le superviseur, l'administrateur) :
+   * validée (dans le barème : signature du débiteur ; hors barème : superviseur puis créancier),
+   * refusée avec un motif, ou remplacée par une contre-proposition du chargé, qui suit le circuit
+   * d'une proposition du chargé. Refus et contre-proposition : message au débiteur avec son lien.
+   */
+
+  reviewDebtorPaymentPlan(
+    request: ReviewDebtorPaymentPlanRequest,
+    metadata?: Metadata,
+  ): Observable<ReviewDebtorPaymentPlanResponse>;
 
   /**
    * Remise pour paiement immédiat (R-PR-05) : dans le barème, proposée au débiteur ; au-delà,
@@ -2870,14 +2977,25 @@ export interface RecoveryAdminServiceController {
   /**
    * Message au débiteur depuis un modèle validé (action rapide de la fiche, relance amiable,
    * UC-RC-18) : envoyé par notification au téléphone ou à l'e-mail du débiteur, dans les plages de
-   * contact (RECOVERY_CONTACT_OUTSIDE_HOURS sinon), écrit au journal avec son statut de remise. Un
-   * modèle qui porte le lien du débiteur le renouvelle (nouveau jeton, l'ancien révoqué, ADR-061).
+   * contact (RECOVERY_CONTACT_OUTSIDE_HOURS sinon), écrit au journal avec son statut de remise. Le
+   * lien du débiteur est le même dans tous les messages, jusqu'à la clôture (ADR-061 amendé).
    */
 
   sendDebtorMessage(
     request: SendDebtorMessageRequest,
     metadata?: Metadata,
   ): Promise<SendDebtorMessageResponse> | Observable<SendDebtorMessageResponse> | SendDebtorMessageResponse;
+
+  /**
+   * Lien du débiteur remplacé à la demande du chargé (ADR-061 amendé) : l'ancien est révoqué avec
+   * ses sessions, le nouveau part avec le prochain message. Débiteur inconnu dans le dossier :
+   * RECOVERY_CASE_NOT_FOUND ; dossier ni actif ni suspendu : RECOVERY_INVALID_TRANSITION.
+   */
+
+  renewDebtorLink(
+    request: RenewDebtorLinkRequest,
+    metadata?: Metadata,
+  ): Promise<RenewDebtorLinkResponse> | Observable<RenewDebtorLinkResponse> | RenewDebtorLinkResponse;
 
   /**
    * Échéancier négocié par le chargé (ou renégociation, une seule) ; hors barème : superviseur puis
@@ -2893,6 +3011,21 @@ export interface RecoveryAdminServiceController {
     request: ApprovePaymentPlanRequest,
     metadata?: Metadata,
   ): Promise<ApprovePaymentPlanResponse> | Observable<ApprovePaymentPlanResponse> | ApprovePaymentPlanResponse;
+
+  /**
+   * Proposition du débiteur examinée par le chargé du dossier (ou le superviseur, l'administrateur) :
+   * validée (dans le barème : signature du débiteur ; hors barème : superviseur puis créancier),
+   * refusée avec un motif, ou remplacée par une contre-proposition du chargé, qui suit le circuit
+   * d'une proposition du chargé. Refus et contre-proposition : message au débiteur avec son lien.
+   */
+
+  reviewDebtorPaymentPlan(
+    request: ReviewDebtorPaymentPlanRequest,
+    metadata?: Metadata,
+  ):
+    | Promise<ReviewDebtorPaymentPlanResponse>
+    | Observable<ReviewDebtorPaymentPlanResponse>
+    | ReviewDebtorPaymentPlanResponse;
 
   /**
    * Remise pour paiement immédiat (R-PR-05) : dans le barème, proposée au débiteur ; au-delà,
@@ -3114,8 +3247,10 @@ export function RecoveryAdminServiceControllerMethods() {
       "recordPromise",
       "addInternalNote",
       "sendDebtorMessage",
+      "renewDebtorLink",
       "proposePaymentPlan",
       "approvePaymentPlan",
+      "reviewDebtorPaymentPlan",
       "proposeSettlement",
       "changeCaseStage",
       "issueFormalNotice",

@@ -34,4 +34,11 @@ export class NodeDebtorSecrets implements DebtorSecrets {
     const actual = Buffer.from(this.hashCode(accessId, code), 'hex');
     return expected.length === actual.length && timingSafeEqual(expected, actual);
   }
+
+  /** Empreinte des index aveugles des coordonnées du débiteur (déjà des HMAC, ADR-063), triés. */
+  fingerprint(parts: readonly string[]): string {
+    return createHash('sha256')
+      .update(['recovery-debtor-contacts:v1', ...[...parts].sort()].join('\n'))
+      .digest('hex');
+  }
 }

@@ -32,6 +32,8 @@ import "ksp/common/v1/money.proto";
 //              étapes de la procédure locative ajoutées avec le lot G (ADR-060).
 //   échéancier proposed → pending_creditor → signed → completed | defaulted ;
 //              proposed | pending_creditor → rejected ; signé puis renégocié : cancelled.
+//              Proposition du débiteur : "proposed" en attente du chargé (awaiting "agent"),
+//              validée, refusée (rejected) ou remplacée par une contre-proposition (cancelled).
 //
 // Argent (ADR-060) : le débiteur paie KSP par un lien de paiement (payment, ADR-040) plafonné au
 // montant dû ; chaque encaissement est imputé (frais de procédure refacturables, puis intérêts et
@@ -157,8 +159,9 @@ service RecoveryDebtorService {
   rpc CreateDebtorPayment(CreateDebtorPaymentRequest) returns (CreateDebtorPaymentResponse);
   // Échéancier calculé dans le barème, sans rien enregistrer.
   rpc SimulateDebtorPaymentPlan(SimulateDebtorPaymentPlanRequest) returns (SimulateDebtorPaymentPlanResponse);
-  // Proposition : dans le barème, acceptée aussitôt et envoyée à la signature (lien de signature de
-  // document) ; hors barème, transmise au chargé.
+  // Proposition : toujours validée par le chargé du dossier (awaiting "agent", « en attente de
+  // validation ») ; validée dans le barème, elle part à la signature (lien de signature de document) ;
+  // hors barème, au superviseur puis au créancier. Refus ou contre-proposition : message au débiteur.
   rpc ProposeDebtorPaymentPlan(ProposeDebtorPaymentPlanRequest) returns (ProposeDebtorPaymentPlanResponse);
   // Renvoie le lien de signature de l'échéancier au téléphone du débiteur (document, ADR-044).
   rpc ResendDebtorPlanSignature(ResendDebtorPlanSignatureRequest) returns (ResendDebtorPlanSignatureResponse);
@@ -203,13 +206,22 @@ service RecoveryAdminService {
   rpc AddInternalNote(AddInternalNoteRequest) returns (AddInternalNoteResponse);
   // Message au débiteur depuis un modèle validé (action rapide de la fiche, relance amiable,
   // UC-RC-18) : envoyé par notification au téléphone ou à l'e-mail du débiteur, dans les plages de
-  // contact (RECOVERY_CONTACT_OUTSIDE_HOURS sinon), écrit au journal avec son statut de remise. Un
-  // modèle qui porte le lien du débiteur le renouvelle (nouveau jeton, l'ancien révoqué, ADR-061).
+  // contact (RECOVERY_CONTACT_OUTSIDE_HOURS sinon), écrit au journal avec son statut de remise. Le
+  // lien du débiteur est le même dans tous les messages, jusqu'à la clôture (ADR-061 amendé).
   rpc SendDebtorMessage(SendDebtorMessageRequest) returns (SendDebtorMessageResponse);
+  // Lien du débiteur remplacé à la demande du chargé (ADR-061 amendé) : l'ancien est révoqué avec
+  // ses sessions, le nouveau part avec le prochain message. Débiteur inconnu dans le dossier :
+  // RECOVERY_CASE_NOT_FOUND ; dossier ni actif ni suspendu : RECOVERY_INVALID_TRANSITION.
+  rpc RenewDebtorLink(RenewDebtorLinkRequest) returns (RenewDebtorLinkResponse);
   // Échéancier négocié par le chargé (ou renégociation, une seule) ; hors barème : superviseur puis
   // créancier.
   rpc ProposePaymentPlan(ProposePaymentPlanRequest) returns (ProposePaymentPlanResponse);
   rpc ApprovePaymentPlan(ApprovePaymentPlanRequest) returns (ApprovePaymentPlanResponse);
+  // Proposition du débiteur examinée par le chargé du dossier (ou le superviseur, l'administrateur) :
+  // validée (dans le barème : signature du débiteur ; hors barème : superviseur puis créancier),
+  // refusée avec un motif, ou remplacée par une contre-proposition du chargé, qui suit le circuit
+  // d'une proposition du chargé. Refus et contre-proposition : message au débiteur avec son lien.
+  rpc ReviewDebtorPaymentPlan(ReviewDebtorPaymentPlanRequest) returns (ReviewDebtorPaymentPlanResponse);
   // Remise pour paiement immédiat (R-PR-05) : dans le barème, proposée au débiteur ; au-delà,
   // décision du créancier.
   rpc ProposeSettlement(ProposeSettlementRequest) returns (ProposeSettlementResponse);
@@ -440,6 +452,14 @@ message PaymentPlan {
   string signed_at = 11;
   int32 missed_count = 12;
   string created_at = 13;
+  // Contre-proposition du chargé : proposition du débiteur qu'elle remplace (close en "cancelled").
+  string counter_proposal_of = 14;
+  // Qui doit agir sur un échéancier en cours d'accord : "agent" (proposition du débiteur à valider
+  // par le chargé : « en attente de validation »), "supervisor" (hors barème), "creditor"
+  // (pending_creditor), "debtor_signature" (protocole envoyé à la signature) ; vide sinon.
+  string awaiting = 15;
+  // Motif du refus d'une proposition du débiteur par le chargé, montré au débiteur ; vide sinon.
+  string rejection_reason = 16;
 }
 
 message PromiseToPay {
@@ -1140,7 +1160,11 @@ message OpenDebtorAccessResponse {
   // Téléphone où partira le code, masqué (« +229 01 ** ** ** 45 ») ; débiteur sans téléphone :
   // adresse e-mail masquée, le code part par e-mail (ADR-061).
   string phone_masked = 2;
+  // Fin de validité du lien : dossier clos, fin de la lecture seule. Dossier en cours : le lien vaut
+  // jusqu'à la clôture (link_valid_until_closure) et cette date vaut "9999-12-31T23:59:59.999Z".
   string link_expires_at = 3;
+  // Lien valable tant que le dossier est ouvert (actif ou suspendu), sans date de fin (ADR-061 amendé).
+  bool link_valid_until_closure = 4;
 }
 
 message SendDebtorAccessCodeRequest {
@@ -1553,7 +1577,7 @@ message SendDebtorMessageRequest {
   string idempotency_key = 2;
   string debtor_id = 3;
   // Modèle validé du recouvrement : "reminder" (relance), "payment_link" (lien de l'espace du
-  // débiteur, renouvelé), "plan_reminder" (prochaine échéance), "callback_missed" (rappel manqué).
+  // débiteur), "plan_reminder" (prochaine échéance), "callback_missed" (rappel manqué).
   string template = 4;
   // "whatsapp", "sms" ou "email" ; vide = canal par défaut du débiteur.
   string channel = 5;
@@ -1562,6 +1586,20 @@ message SendDebtorMessageRequest {
 message SendDebtorMessageResponse {
   // Entrée "message_sent" du journal, avec son statut de remise.
   JournalEntry entry = 1;
+}
+
+message RenewDebtorLinkRequest {
+  string case_id = 1;
+  string debtor_id = 2;
+  // Raison du remplacement, écrite au journal (500 caractères au plus) ; facultative.
+  string reason = 3;
+}
+
+message RenewDebtorLinkResponse {
+  string debtor_id = 1;
+  string renewed_at = 2;
+  // Un lien actif a été révoqué avec ses sessions.
+  bool previous_revoked = 3;
 }
 
 message ProposePaymentPlanRequest {
@@ -1583,6 +1621,26 @@ message ApprovePaymentPlanRequest {
 }
 
 message ApprovePaymentPlanResponse {
+  PaymentPlan plan = 1;
+}
+
+message ReviewDebtorPaymentPlanRequest {
+  // Proposition du débiteur (awaiting "agent").
+  string plan_id = 1;
+  // "approve", "reject" (motif obligatoire) ou "counter_propose" (conditions obligatoires).
+  string decision = 2;
+  // Motif du refus (3 à 500 caractères), montré au débiteur dans son espace.
+  string reason = 3;
+  // Conditions de la contre-proposition.
+  PlanTerms terms = 4;
+  // Note du chargé (1 000 caractères au plus).
+  string note = 5;
+  string idempotency_key = 6;
+}
+
+message ReviewDebtorPaymentPlanResponse {
+  // Proposition du débiteur validée ou refusée ; contre-proposition : le nouvel échéancier
+  // (counter_proposal_of = la proposition du débiteur).
   PaymentPlan plan = 1;
 }
 
@@ -2069,6 +2127,14 @@ message ContactWindow {
   repeated int32 days = 3;
 }
 
+// Étape de la séquence de relance amiable : jour après l'entrée en relance (J0, J3…) et action.
+message AmicableSequenceStep {
+  int32 offset_days = 1;
+  // "message" (part seul), "call", "letter_or_email" (e-mail seul si le débiteur en a un, sinon
+  // courrier du chargé), "visit".
+  string action = 2;
+}
+
 message ScoreWeights {
   int32 debt_age = 1;
   int32 written_acknowledgment = 2;
@@ -2092,7 +2158,9 @@ message RecoverySettings {
   int32 dispute_answer_days = 11;
   int32 prescription_alert_days = 12;
   ContactWindow contact_window = 13;
-  int32 debtor_link_days = 14;
+  // Obsolète, sans effet (ADR-061 amendé) : le lien du débiteur vaut jusqu'à la clôture du dossier.
+  // Gardé pour la compatibilité, toujours dans ses bornes (7 à 90).
+  int32 debtor_link_days = 14 [deprecated = true];
   int32 remittance_business_days = 15;
   int32 closed_case_retention_years = 16;
   PlanScale default_b2b_scale = 17;
@@ -2105,6 +2173,13 @@ message RecoverySettings {
   int32 unrecoverable_after_months = 24;
   string updated_at = 25;
   Actor updated_by = 26;
+  // Séquence de la relance amiable (message J0, appel J3, courrier ou e-mail J7, appel J14 par
+  // défaut) : 1 à 20 étapes, jours strictement croissants, dans la durée de la relance amiable
+  // (0 à amicable_duration_days - 1). Vide dans UpdateRecoverySettings : inchangée.
+  repeated AmicableSequenceStep amicable_sequence = 27;
+  // Rappel avant chaque échéance, en jours (0 à 15, 3 par défaut ; 0 : pas de rappel avant, seulement
+  // le jour même). Absent dans UpdateRecoverySettings : inchangé.
+  optional int32 installment_reminder_days_before = 28;
 }
 
 message GetRecoverySettingsRequest {}

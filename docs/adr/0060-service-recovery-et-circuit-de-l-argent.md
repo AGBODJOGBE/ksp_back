@@ -206,3 +206,28 @@ qu'il est disponible (décision 13).
 - Durée de la session débiteur (30 minutes proposées) et durée de conservation des pièces envoyées
   par un débiteur dont la contestation est rejetée.
 - Délais de prescription par nature de créance (avocat).
+
+## Complément (01/12/2026) : procédure amiable, deuxième version
+
+Décisions du responsable du 01/12/2026 :
+
+- **Proposition d'échéancier du débiteur toujours validée par le chargé**, dans le barème ou non :
+  elle attend le chargé du dossier (statut `proposed`, `awaiting = agent`, élément `plan_to_validate`
+  de « Ma journée » ; un superviseur la voit aussi sur un dossier sans chargé), qui la valide (dans le
+  barème : signature du débiteur ; hors barème : superviseur puis créancier — validée par un
+  superviseur ou un administrateur, elle va directement au créancier), la refuse avec un motif (montré
+  au débiteur dans son espace, message `ksp_recovery_debtor_plan_rejected`) ou y répond par une
+  contre-proposition liée (`counterProposalOf`, la proposition du débiteur close `cancelled`, message
+  `ksp_recovery_debtor_plan_counter_proposed`), qui suit le circuit d'une proposition du chargé
+  (`POST /api/v1/admin/recovery/payment-plans/{id}/review`). Une proposition faite d'emblée par le
+  chargé garde le circuit d'avant.
+- **Échéance manquée** (après la grâce) : message au débiteur dans la file des rappels (plage de
+  contact, jamais un jour férié, un seul par échéance), avec le montant, la date, son lien et le seuil
+  de rupture (`ksp_recovery_debtor_installment_missed`) ; pas de message si l'échéancier est rompu du
+  même coup (la relance amiable écrit alors au débiteur).
+- **Calendrier des relances réglable** (`RecoverySettings`) : séquence de la relance amiable
+  (`amicableSequence`, 1 à 20 étapes, jours strictement croissants dans la durée de la relance,
+  actions `message`, `call`, `letter_or_email`, `visit`) et rappel avant échéance
+  (`installmentReminderDaysBefore`, 0 à 15 jours, 0 : seulement le jour même) ; valeurs par défaut
+  inchangées (message J0, appel J3, courrier ou e-mail J7, appel J14 ; 3 jours). Absents d'une
+  modification (ancien back-office) : inchangés.

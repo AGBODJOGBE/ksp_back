@@ -1,6 +1,6 @@
 # ADR-061 — Accès du débiteur sans compte, porté par `recovery`
 
-**Statut** : Accepté (2026-11-20). Décision validée par le responsable le 20/11/2026.
+**Statut** : Accepté (2026-11-20), amendé le 2026-12-01 (lien valable jusqu’à la clôture). Décision validée par le responsable le 20/11/2026.
 
 ## Contexte
 
@@ -92,3 +92,31 @@ envoyée avec un lien neuf de la même durée. La session y lit sa situation et 
 (attestation de solde et reçus seulement) ; paiement, échéancier, contestation, pièce et rappel
 répondent `RECOVERY_INVALID_TRANSITION` (statut `closed`). Au-delà, lien et session répondent comme
 un jeton inconnu. Un dossier refusé ne garde aucun accès.
+
+## Amendement (01/12/2026) : un seul lien, valable jusqu'à la clôture
+
+Décision du responsable : le débiteur garde **le même lien** dans tous les messages, tant que son
+dossier est ouvert (actif ou suspendu). Remplace la décision 2 sur la durée (30 jours) et le
+renouvellement à chaque relance.
+
+- **Un lien par débiteur et par dossier**, sans date de fin tant que le dossier est ouvert
+  (`debtor_accesses.expires_at` vide). Son jeton est gardé **chiffré** (ADR-063, contexte
+  `debtor_accesses.token:<id>` lié à la ligne) en plus de l'empreinte SHA-256 qui sert à la recherche :
+  chaque message le relit pour renvoyer la même adresse. Le jeton n'est jamais journalisé ni rendu par
+  une route.
+- **Remplacé** (l'ancien révoqué avec ses sessions, dans la même transaction) quand un téléphone ou un
+  e-mail du débiteur change — l'empreinte des index aveugles de ses coordonnées est gardée avec le lien ;
+  un lien présenté après un changement est révoqué dès son usage (ouverture, code, session) — et **à la
+  demande du chargé** (`POST /api/v1/admin/recovery/cases/{id}/debtor-link-renewals`, chargé du
+  dossier, superviseur, administrateurs) ; le nouveau part avec le prochain message.
+- **Code à chaque ouverture** : inchangé (décision 3), comme le blocage et la session.
+- **À la clôture** : inchangé — lecture seule 30 jours (`RECOVERY_DEBTOR_CLOSED_ACCESS_DAYS`), puis
+  révocation ; le lien du dossier est repris tel quel avec l'attestation de solde.
+- **Réglage `debtorLinkDays`** : obsolète et sans effet ; il reste au contrat (on n'y retire rien),
+  marqué `deprecated`, toujours contrôlé dans ses bornes.
+- **Contrat** : `OpenDebtorAccess` rend `linkValidUntilClosure` ; pour un dossier en cours,
+  `linkExpiresAt` vaut `9999-12-31T23:59:59.999Z`. Les messages au débiteur ne donnent plus de date de
+  fin du lien (modèles `ksp_recovery_debtor_mandate_notice` et `ksp_recovery_debtor_payment_link` à
+  refaire approuver par Meta).
+- Les liens émis avant l'amendement (sans jeton chiffré) gardent leur date et sont remplacés au
+  message suivant.

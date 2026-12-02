@@ -183,16 +183,16 @@ describe('travail du chargé sur un dossier (UC-RC-16, 18)', () => {
       expect(world.notifier.sent).toHaveLength(1);
     });
 
-    it('renouvelle le lien à chaque message : le précédent est révoqué', async () => {
+    it('le même lien à chaque message (ADR-061 amendé) : rien n’est révoqué', async () => {
       await send();
       const store = world.deps.debtorAccess.store;
       const first = store.activeOf(debtorId)!;
       await send({ idempotencyKey: 'message-0002', template: 'payment_link', channel: 'whatsapp' });
       const second = store.activeOf(debtorId)!;
-      expect(second.id).not.toBe(first.id);
-      expect(
-        [...store.rows.values()].find((row) => row.access.id === first.id)!.access.link.revokedAt,
-      ).not.toBeNull();
+      expect(second.id).toBe(first.id);
+      expect(store.rows.size).toBe(1);
+      expect(world.notifier.sent[1]!.variables['link']).toBe(world.notifier.sent[0]!.variables['link']);
+      expect(world.notifier.sent[1]!.variables).not.toHaveProperty('expires_on');
       expect(world.notifier.sent[1]).toMatchObject({
         message: 'payment_link',
         channel: 'whatsapp',

@@ -9,8 +9,9 @@ import {
   attemptsLeft,
   checkAttemptAllowed,
   checkLink,
-  issueLink,
+  closedCaseLink,
   NO_ATTEMPTS,
+  openCaseLink,
   registerFailure,
   registerSuccess,
   retryAfterSeconds,
@@ -193,14 +194,19 @@ describe('accès du débiteur (partie 7, ADR-061)', () => {
     lockMinutes: FIXED_RULES.debtorLockMinutes,
   };
 
-  it('ouvre un lien valable 30 jours ; expiré ou révoqué, le même refus qu’un lien inconnu', () => {
-    const link = issueLink(now, DEFAULT_SETTINGS.debtorLinkDays);
-    expect(link.expiresAt.toISOString()).toBe('2026-12-20T10:00:00.000Z');
-    expect(checkLink(link, at('2026-12-20T09:59:00Z')).ok).toBe(true);
-    expect(checkLink(link, at('2026-12-20T10:00:00Z'))).toMatchObject({
+  it('lien d’un dossier ouvert : sans fin de validité ; révoqué, le même refus qu’un lien inconnu', () => {
+    const link = openCaseLink(now);
+    expect(link.expiresAt).toBeNull();
+    expect(checkLink(link, at('2027-11-20T10:00:00Z')).ok).toBe(true);
+    expect(checkLink({ ...link, revokedAt: now }, now)).toMatchObject({
       code: 'RECOVERY_DEBTOR_LINK_INVALID',
     });
-    expect(checkLink({ ...link, revokedAt: now }, now)).toMatchObject({
+  });
+
+  it('lien d’un dossier clos : valable jusqu’à la fin de la lecture seule, puis refusé', () => {
+    const link = closedCaseLink(now, at('2026-12-20T10:00:00Z'));
+    expect(checkLink(link, at('2026-12-20T09:59:00Z')).ok).toBe(true);
+    expect(checkLink(link, at('2026-12-20T10:00:00Z'))).toMatchObject({
       code: 'RECOVERY_DEBTOR_LINK_INVALID',
     });
   });

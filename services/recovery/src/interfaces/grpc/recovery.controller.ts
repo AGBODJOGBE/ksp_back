@@ -7,6 +7,9 @@ import {
 } from '../../application/debtor-access/debtor-access.use-cases';
 import { RECOVERY_USE_CASES, type RecoveryUseCases } from '../../application/use-cases';
 import { debtorSessionToken } from './debtor-session';
+
+/** `link_expires_at` d'un lien valable jusqu'à la clôture (contrat : date lointaine, ADR-061 amendé). */
+const UNTIL_CLOSURE = new Date('9999-12-31T23:59:59.999Z');
 import {
   caseInputOf,
   importValuesOf,
@@ -293,7 +296,9 @@ export class RecoveryDebtorGrpcController implements recoveryV1.RecoveryDebtorSe
     return {
       creditorName: access.creditorName,
       phoneMasked: access.contactMasked,
-      linkExpiresAt: access.linkExpiresAt.toISOString(),
+      // Lien d'un dossier en cours : valable jusqu'à la clôture, date lointaine au contrat.
+      linkExpiresAt: (access.linkExpiresAt ?? UNTIL_CLOSURE).toISOString(),
+      linkValidUntilClosure: access.linkExpiresAt === null,
     };
   }
 
@@ -337,7 +342,10 @@ export class RecoveryDebtorGrpcController implements recoveryV1.RecoveryDebtorSe
     metadata?: Metadata,
   ): Promise<recoveryV1.GetDebtorCaseResponse> {
     const { caseId, debtorId } = await this.debtorSession(metadata, 'read');
-    return { case: presentDebtorCase(await this.useCases.getDebtorCase.execute({ caseId, debtorId })) };
+    const view = await this.useCases.getDebtorCase.execute({ caseId, debtorId });
+    return {
+      case: presentDebtorCase(await this.useCases.addDebtorProcedure.execute(view, { caseId, debtorId })),
+    };
   }
 
   async createDebtorPayment(
@@ -649,6 +657,31 @@ export class RecoveryAdminGrpcController implements recoveryV1.RecoveryAdminServ
     request: recoveryV1.ApprovePaymentPlanRequest,
   ): Promise<recoveryV1.ApprovePaymentPlanResponse> {
     return { plan: presentPlan(await this.useCases.approvePaymentPlan.execute(request)) };
+  }
+
+  async reviewDebtorPaymentPlan(
+    request: recoveryV1.ReviewDebtorPaymentPlanRequest,
+  ): Promise<recoveryV1.ReviewDebtorPaymentPlanResponse> {
+    const plan = await this.useCases.reviewDebtorPaymentPlan.execute({
+      planId: request.planId,
+      decision: request.decision,
+      reason: request.reason,
+      terms: termsInputOf(request.terms),
+      note: request.note,
+      idempotencyKey: request.idempotencyKey,
+    });
+    return { plan: presentPlan(plan) };
+  }
+
+  async renewDebtorLink(
+    request: recoveryV1.RenewDebtorLinkRequest,
+  ): Promise<recoveryV1.RenewDebtorLinkResponse> {
+    const renewal = await this.useCases.renewDebtorLink.execute(request);
+    return {
+      debtorId: renewal.debtorId,
+      renewedAt: renewal.renewedAt.toISOString(),
+      previousRevoked: renewal.previousRevoked,
+    };
   }
 
   async proposeSettlement(

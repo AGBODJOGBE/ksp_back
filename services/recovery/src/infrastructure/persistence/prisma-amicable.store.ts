@@ -9,6 +9,7 @@ import {
   type DecisionRecord,
   type MessagePurpose,
   type PlanRecord,
+  planToValidateNote,
   type PromiseRecord,
   type RowWrite,
   type SettlementRecord,
@@ -125,6 +126,10 @@ function planOf(row: PlanRow): PlanRecord {
     reviewedAt: row.reviewedAt,
     createdAt: row.createdAt,
     version: row.version,
+    awaitingAgent: row.awaitingAgent,
+    debtorId: row.debtorId,
+    counterProposalOf: row.counterProposalOf,
+    rejectionReason: row.rejectionReason,
     installments: row.installments.map((installment) => ({
       id: installment.id,
       rank: installment.rank,
@@ -158,6 +163,10 @@ function planColumns(plan: PlanRecord) {
     note: plan.note,
     reviewedBy: plan.reviewedBy,
     reviewedAt: plan.reviewedAt,
+    awaitingAgent: plan.awaitingAgent,
+    debtorId: plan.debtorId,
+    counterProposalOf: plan.counterProposalOf,
+    rejectionReason: plan.rejectionReason,
   };
 }
 
@@ -639,8 +648,22 @@ export class PrismaAmicableStore implements AmicableStore {
         where: { status: 'missed', plan: { status: 'signed', case: mine } },
         include: { plan: { select: { caseId: true } } },
       }),
+      // Propositions du débiteur : au chargé du dossier (au superviseur aussi, sur un dossier sans
+      // chargé) ; hors barème à valider : aux superviseurs, sur tous les dossiers.
       this.prisma.paymentPlan.findMany({
-        where: { status: 'proposed', documentId: null, case: scope.plansToValidate ? open : mine },
+        where: {
+          status: 'proposed',
+          OR: [
+            {
+              awaitingAgent: true,
+              case:
+                scope.plansToValidate && scope.agentId
+                  ? { ...open, OR: [{ assignedAgentId: scope.agentId }, { assignedAgentId: null }] }
+                  : mine,
+            },
+            ...(scope.plansToValidate ? [{ awaitingAgent: false, documentId: null, case: open }] : []),
+          ],
+        },
       }),
       this.prisma.callbackRequest.findMany({
         where: { status: 'pending', slotStart: { lt: until }, case: mine },
@@ -670,7 +693,7 @@ export class PrismaAmicableStore implements AmicableStore {
         kind: 'plan_to_validate' as const,
         caseId: row.caseId,
         dueAt: row.createdAt,
-        note: row.note ?? '',
+        note: planToValidateNote(row.awaitingAgent, row.note),
       })),
       ...requests.map((row) => ({
         kind: 'callback_request' as const,

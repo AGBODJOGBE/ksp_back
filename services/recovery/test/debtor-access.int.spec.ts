@@ -43,6 +43,7 @@ const DEBTORS = {
   emailOnly: '0192f1c4-0000-7000-8000-0000000deb04',
   journal: '0192f1c4-0000-7000-8000-0000000deb05',
   contacts: '0192f1c4-0000-7000-8000-0000000deb06',
+  lifecycle: '0192f1c4-0000-7000-8000-0000000deb07',
 } as const;
 
 /** Secrets de production, avec le compte des comparaisons de codes. */
@@ -175,18 +176,74 @@ describeWithDatabase('accès du débiteur (PostgreSQL)', () => {
     links = new DebtorLinks(deps);
   });
 
-  it('émissions simultanées : un seul lien actif ; seule l’empreinte du jeton est en base', async () => {
+  it('émissions simultanées : un seul lien, le même pour tous ; jeton jamais en clair en base', async () => {
     const issued = await Promise.all(Array.from({ length: 5 }, () => issue(DEBTORS.concurrentIssue)));
     const active = await prisma.debtorAccess.findMany({
       where: { debtorId: DEBTORS.concurrentIssue, revokedAt: null },
     });
     expect(active).toHaveLength(1);
-    expect(issued.filter((link) => !link.renewed)).toHaveLength(1);
+    expect(await prisma.debtorAccess.count({ where: { debtorId: DEBTORS.concurrentIssue } })).toBe(1);
+    expect(new Set(issued.map((link) => link.token)).size).toBe(1);
+    expect(issued.every((link) => !link.renewed && link.accessId === active[0]!.id)).toBe(true);
+    expect(issued.filter((link) => !link.reused)).toHaveLength(1);
     const opened = await Promise.allSettled(issued.map((link) => open(link.token)));
-    expect(opened.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(opened.every((result) => result.status === 'fulfilled')).toBe(true);
     const raw = JSON.stringify((await pool.query('SELECT * FROM debtor_accesses')).rows);
     for (const link of issued) expect(raw).not.toContain(link.token);
     expect(active[0]!.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(active[0]!).toMatchObject({
+      expiresAt: null,
+      contactsFingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    expect(personal.decrypt(active[0]!.tokenEnc!, `debtor_accesses.token:${active[0]!.id}`)).toBe(
+      issued[0]!.token,
+    );
+  });
+
+  it('cycle du lien : le même après 90 jours, remplacé au changement de téléphone et à la demande', async () => {
+    const first = await issue(DEBTORS.lifecycle);
+    // Dossier ouvert depuis plus de 90 jours : le même lien, toujours valable.
+    deps.clock.current = new Date(NOW.getTime() + 95 * 86_400_000);
+    await expect(open(first.token)).resolves.toMatchObject({ linkExpiresAt: null });
+    await expect(issue(DEBTORS.lifecycle)).resolves.toMatchObject({ token: first.token, reused: true });
+    await sendCode(first.token);
+    const session = (await verify(first.token, notifier.lastCode())).sessionToken;
+    await expect(resolve(session)).resolves.toMatchObject({ debtorId: DEBTORS.lifecycle });
+
+    // Téléphone changé : le lien présenté est révoqué avec ses sessions ; le message suivant en porte un neuf.
+    const contactId = '0192f1c4-0000-7000-8000-0000000dc007';
+    const phone = '+2290197000777';
+    await prisma.debtorContact.update({
+      where: { id: contactId },
+      data: {
+        valueEnc: personal.encrypt(phone, contactContext(contactId)),
+        valueIndex: personal.phoneIndex(phone),
+      },
+    });
+    const second = await issue(DEBTORS.lifecycle);
+    expect(second).toMatchObject({ renewed: true, reused: false });
+    expect(second.token).not.toBe(first.token);
+    expect((await rejection(open(first.token))).code).toBe('RECOVERY_DEBTOR_LINK_INVALID');
+    expect((await rejection(resolve(session))).code).toBe('RECOVERY_DEBTOR_SESSION_INVALID');
+    await expect(open(second.token)).resolves.toMatchObject({ contactMasked: '+229 01 ** ** ** 77' });
+
+    // À la demande du chargé : remplacé, l'ancien révoqué.
+    const third = await links.renew(
+      { caseId: CASE_ID, debtorId: DEBTORS.lifecycle },
+      { agentId: CREDITOR, reason: null },
+    );
+    expect(third.renewed).toBe(true);
+    expect((await rejection(open(second.token))).code).toBe('RECOVERY_DEBTOR_LINK_INVALID');
+    await expect(issue(DEBTORS.lifecycle)).resolves.toMatchObject({ token: third.token, reused: true });
+    const { rows } = await pool.query(
+      `SELECT actor_type, action FROM evidence_entries WHERE case_id = $1 AND action = 'debtor_link_issued'
+       AND ref_id IN (SELECT id FROM debtor_accesses WHERE debtor_id = $2) ORDER BY occurred_at, created_at`,
+      [CASE_ID, DEBTORS.lifecycle],
+    );
+    expect(rows.map((row) => row.actor_type)).toEqual(['system', 'system', 'agent']);
+    expect(await prisma.debtorAccess.count({ where: { debtorId: DEBTORS.lifecycle, revokedAt: null } })).toBe(
+      1,
+    );
   });
 
   it('essais simultanés : jamais plus de 5 comparaisons, puis accès bloqué une heure (ADR-050)', async () => {
@@ -223,7 +280,7 @@ describeWithDatabase('accès du débiteur (PostgreSQL)', () => {
     expect(JSON.stringify(row)).not.toContain(notifier.lastCode());
   });
 
-  it('session : ouverte par le bon code, fermée, révoquée au renouvellement ; empreinte seule en base', async () => {
+  it('session : ouverte par le bon code, fermée, révoquée au remplacement du lien ; empreinte seule en base', async () => {
     const { token } = await issue(DEBTORS.emailOnly);
     await expect(open(token)).resolves.toMatchObject({
       creditorName: 'SARL Bénin Propre',
@@ -247,7 +304,10 @@ describeWithDatabase('accès du débiteur (PostgreSQL)', () => {
     await sendCode(token);
     const second = (await verify(token, notifier.lastCode())).sessionToken;
     await expect(resolve(second)).resolves.toBeDefined();
-    await issue(DEBTORS.emailOnly);
+    // Un nouveau message garde le lien et la session ; un remplacement à la demande les révoque.
+    await expect(issue(DEBTORS.emailOnly)).resolves.toMatchObject({ token, reused: true });
+    await expect(resolve(second)).resolves.toBeDefined();
+    await links.renew({ caseId: CASE_ID, debtorId: DEBTORS.emailOnly }, { agentId: CREDITOR, reason: null });
     expect((await rejection(resolve(second))).code).toBe('RECOVERY_DEBTOR_SESSION_INVALID');
     expect((await rejection(open(token))).code).toBe('RECOVERY_DEBTOR_LINK_INVALID');
   });
@@ -307,6 +367,8 @@ describeWithDatabase('accès du débiteur (PostgreSQL)', () => {
         caseId: OTHER_CASE_ID,
         debtorId: DEBTORS.contacts,
         tokenHash: 'f'.repeat(64),
+        tokenEnc: 'chiffre',
+        contactsFingerprint: null,
         link: { issuedAt: NOW, expiresAt: NOW, revokedAt: null },
       }),
     ).resolves.toBeNull();

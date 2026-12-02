@@ -2,6 +2,7 @@ import {
   activeCase,
   type AmicableWorld,
   amicableWorld,
+  approvedDebtorPlan,
   asSupervisor,
   at,
   caseOf,
@@ -39,8 +40,9 @@ describe('échéancier après la mise en demeure (6.1)', () => {
     }
   }
 
+  /** Proposition du débiteur validée par le chargé du dossier : le protocole part à la signature. */
   const debtorProposes = (key = 'plan-key-0001') =>
-    world.useCases.proposeDebtorPaymentPlan.execute({
+    approvedDebtorPlan(world, {
       caseId,
       debtorId,
       idempotencyKey: key,

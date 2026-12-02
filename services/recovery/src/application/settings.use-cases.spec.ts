@@ -44,6 +44,117 @@ describe('réglages et jours fériés (partie 17.1, R1)', () => {
       ]);
     });
 
+    it('séquence de relance et rappel avant échéance : valeurs actuelles par défaut, réglables', async () => {
+      const stored = await asAdmin(() => useCases.getSettings.execute());
+      expect(stored.settings.installmentReminderDaysBefore).toBe(3);
+      expect(stored.settings.amicableSequence).toEqual([
+        { offsetDays: 0, action: 'message' },
+        { offsetDays: 3, action: 'call' },
+        { offsetDays: 7, action: 'letter_or_email' },
+        { offsetDays: 14, action: 'call' },
+      ]);
+      const amicableSequence = [
+        { offsetDays: 0, action: 'message' as const },
+        { offsetDays: 2, action: 'letter_or_email' as const },
+        { offsetDays: 5, action: 'visit' as const },
+      ];
+      await asAdmin(() =>
+        useCases.updateSettings.execute({
+          settings: { ...DEFAULT_FULL_SETTINGS, amicableSequence, installmentReminderDaysBefore: 0 },
+        }),
+      );
+      expect((await asAdmin(() => useCases.getSettings.execute())).settings).toMatchObject({
+        amicableSequence,
+        installmentReminderDaysBefore: 0,
+      });
+      expect(deps.audit.entries.at(-1)).toMatchObject({
+        details: { changed: ['installmentReminderDaysBefore', 'amicableSequence'] },
+      });
+    });
+
+    it('séquence et rappel absents de la demande (ancien back-office) : inchangés', async () => {
+      const amicableSequence = [{ offsetDays: 1, action: 'call' as const }];
+      await asAdmin(() =>
+        useCases.updateSettings.execute({
+          settings: { ...DEFAULT_FULL_SETTINGS, amicableSequence, installmentReminderDaysBefore: 5 },
+        }),
+      );
+      const {
+        amicableSequence: _sequence,
+        installmentReminderDaysBefore: _days,
+        ...older
+      } = {
+        ...DEFAULT_FULL_SETTINGS,
+        feePaymentDays: 9,
+      };
+      const saved = await asAdmin(() => useCases.updateSettings.execute({ settings: older }));
+      expect(saved.settings).toMatchObject({
+        feePaymentDays: 9,
+        amicableSequence,
+        installmentReminderDaysBefore: 5,
+      });
+    });
+
+    it.each([
+      ['une séquence vide', { amicableSequence: [] }, 'de 1 à 20 étapes'],
+      [
+        'une action inconnue',
+        { amicableSequence: [{ offsetDays: 0, action: 'sms' }] },
+        'actions parmi message, call, letter_or_email, visit',
+      ],
+      [
+        'des jours non croissants',
+        {
+          amicableSequence: [
+            { offsetDays: 3, action: 'call' },
+            { offsetDays: 3, action: 'message' },
+          ],
+        },
+        'jours strictement croissants',
+      ],
+      [
+        'un jour négatif',
+        { amicableSequence: [{ offsetDays: -1, action: 'call' }] },
+        'jours entiers, à partir de 0',
+      ],
+      [
+        'une étape au-delà de la relance amiable',
+        {
+          amicableSequence: [
+            { offsetDays: 0, action: 'message' },
+            { offsetDays: 21, action: 'call' },
+          ],
+        },
+        'jours dans la durée de la relance amiable (0 à 20)',
+      ],
+      [
+        'une relance raccourcie sous la dernière étape (J14)',
+        { amicableDurationDays: 10 },
+        'jours dans la durée de la relance amiable (0 à 9)',
+      ],
+      [
+        'trop d’étapes',
+        { amicableSequence: Array.from({ length: 21 }, (_, day) => ({ offsetDays: day, action: 'call' })) },
+        'de 1 à 20 étapes',
+      ],
+    ])('refuse %s (amicableSequence, RECOVERY_SETTING_OUT_OF_BOUNDS)', async (_label, change, problem) => {
+      const settings = { ...DEFAULT_FULL_SETTINGS, ...change } as typeof DEFAULT_FULL_SETTINGS;
+      const error = await rejection(asAdmin(() => useCases.updateSettings.execute({ settings })));
+      expect(error.code).toBe('RECOVERY_SETTING_OUT_OF_BOUNDS');
+      expect(error.details.field).toBe('amicableSequence');
+      expect((error as unknown as Error).message).toContain(problem);
+      expect(deps.settings.row).toBeNull();
+    });
+
+    it.each([16, -1, 2.5])('refuse un rappel avant échéance de %s jours (0 à 15)', async (days) => {
+      const settings = { ...DEFAULT_FULL_SETTINGS, installmentReminderDaysBefore: days };
+      const error = await rejection(asAdmin(() => useCases.updateSettings.execute({ settings })));
+      expect(error).toMatchObject({
+        code: 'RECOVERY_SETTING_OUT_OF_BOUNDS',
+        details: { field: 'installmentReminderDaysBefore' },
+      });
+    });
+
     it('complète des réglages anciens par les valeurs par défaut', async () => {
       deps.settings.row = { values: { feePaymentDays: 10 }, updatedAt: NOW, updatedBy: ADMIN_ID };
       const stored = await asAdmin(() => useCases.getSettings.execute());

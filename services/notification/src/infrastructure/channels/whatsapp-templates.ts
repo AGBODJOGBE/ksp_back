@@ -499,11 +499,11 @@ export const WHATSAPP_EVENT_TEMPLATES: Readonly<Record<string, WhatsAppTemplateS
   'recovery.case_assigned.partner': spec('ksp_recovery_case_assigned_partner', ['case_number', 'link']),
   // Messages directs au débiteur (ADR-061) : le lien porte un jeton personnel (modèles secrets). Le
   // code d'accès part par le modèle d'authentification (meta-whatsapp.provider.ts).
+  // Lien valable jusqu'à la clôture (ADR-061 amendé) : plus de date de fin dans le texte approuvé.
   'recovery.debtor_mandate_notice': spec('ksp_recovery_debtor_mandate_notice', [
     'creditor_name',
     'amount_due',
     'case_number',
-    'link_expires_on',
     'link',
   ]),
   'recovery.debtor_reminder': spec('ksp_recovery_debtor_reminder', [
@@ -523,7 +523,27 @@ export const WHATSAPP_EVENT_TEMPLATES: Readonly<Record<string, WhatsAppTemplateS
     'amount',
     'case_number',
     'creditor_name',
-    'expires_on',
+    'link',
+  ]),
+  'recovery.debtor_installment_missed': spec('ksp_recovery_debtor_installment_missed', [
+    'amount',
+    'due_on',
+    'case_number',
+    'creditor_name',
+    'link',
+    'missed_limit',
+  ]),
+  'recovery.debtor_plan_rejected': spec('ksp_recovery_debtor_plan_rejected', [
+    'case_number',
+    'creditor_name',
+    'link',
+  ]),
+  'recovery.debtor_plan_counter_proposed': spec('ksp_recovery_debtor_plan_counter_proposed', [
+    'case_number',
+    'creditor_name',
+    'total',
+    'installments',
+    'first_due_on',
     'link',
   ]),
   'recovery.debtor_plan_confirmed': spec('ksp_recovery_debtor_plan_confirmed', [

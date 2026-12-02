@@ -48,10 +48,11 @@ const services = Object.fromEntries(
 const messageFields = (name: string): Record<string, string> => {
   const body = new RegExp(`^message ${name} \\{\\r?\\n([\\s\\S]*?)^\\}`, 'm').exec(PROTO)?.[1] ?? '';
   return Object.fromEntries(
-    [...body.matchAll(/^\s*(?:repeated\s+)?(map<[^>]+>|\S+)\s+(\w+)\s*=\s*\d+;/gm)].map((f) => [
-      camel(f[2]!),
-      f[1]!,
-    ]),
+    [
+      ...body.matchAll(
+        /^\s*(?:repeated\s+|optional\s+)?(map<[^>]+>|\S+)\s+(\w+)\s*=\s*\d+(?:\s*\[[^\]]*\])?;/gm,
+      ),
+    ].map((f) => [camel(f[2]!), f[1]!]),
   );
 };
 

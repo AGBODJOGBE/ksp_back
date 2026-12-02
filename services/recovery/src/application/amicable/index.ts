@@ -1,6 +1,8 @@
 import { type AmicableDeps } from './amicable.ports';
 import { WatchAmicableUseCase } from './amicable-tasks.use-case';
 import { AddCaseProcedureUseCase } from './case-procedure';
+import { RenewDebtorLinkUseCase } from './debtor-links.use-cases';
+import { AddDebtorProcedureUseCase } from './debtor-procedure';
 import {
   AddInternalNoteUseCase,
   GetMyWorkQueueUseCase,
@@ -20,6 +22,7 @@ import {
   ProposePaymentPlanUseCase,
   RecordPlanSignatureUseCase,
   ResendDebtorPlanSignatureUseCase,
+  ReviewDebtorPaymentPlanUseCase,
   SimulateDebtorPaymentPlanUseCase,
 } from './payment-plans.use-cases';
 
@@ -35,8 +38,10 @@ export function createAmicableUseCases(deps: AmicableDeps) {
     recordPromise: new RecordPromiseUseCase(deps),
     addInternalNote: new AddInternalNoteUseCase(deps),
     sendDebtorMessage: new SendDebtorMessageUseCase(deps),
+    renewDebtorLink: new RenewDebtorLinkUseCase(deps),
     proposePaymentPlan: new ProposePaymentPlanUseCase(deps),
     approvePaymentPlan: new ApprovePaymentPlanUseCase(deps),
+    reviewDebtorPaymentPlan: new ReviewDebtorPaymentPlanUseCase(deps),
     proposeSettlement: new ProposeSettlementUseCase(deps),
     changeCaseStage: new ChangeCaseStageUseCase(deps),
     listMyDecisions: new ListMyDecisionsUseCase(deps),
@@ -48,6 +53,8 @@ export function createAmicableUseCases(deps: AmicableDeps) {
     watchAmicable: new WatchAmicableUseCase(deps),
     // Fiche du dossier : échéancier en cours, promesses, remises, réponses aux contestations.
     addCaseProcedure: new AddCaseProcedureUseCase(deps),
+    // Situation du débiteur : son échéancier, la remise offerte, le montant abandonné.
+    addDebtorProcedure: new AddDebtorProcedureUseCase(deps),
   };
 }
 

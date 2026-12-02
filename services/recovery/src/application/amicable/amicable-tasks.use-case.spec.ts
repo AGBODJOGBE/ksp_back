@@ -2,6 +2,7 @@ import {
   activeCase,
   type AmicableWorld,
   amicableWorld,
+  approvedDebtorPlan,
   asAgent,
   asSupervisor,
   at,
@@ -10,7 +11,8 @@ import {
   eventsOf,
 } from '../testing/amicable-scenarios';
 import { caseInput, FILE_2 } from '../testing/case-scenarios';
-import { NOW } from '../testing/fakes';
+import { ADMIN_ID, asStaff, NOW } from '../testing/fakes';
+import { DEFAULT_FULL_SETTINGS } from '../settings.use-cases';
 
 /** 750 000 FCFA : 75 000 le 30 novembre, puis 5 mensualités de 135 000 (dans le barème B2B). */
 const IN_SCALE = { firstAmount: 75_000, firstDueDate: '2026-11-30', rhythm: 'monthly', installmentsCount: 5 };
@@ -48,7 +50,6 @@ describe('tâche de la procédure amiable (UC-RC-15, 18, 26, 27)', () => {
             case_number: 'RC-000001',
             amount_due: '750 000 FCFA',
             link: expect.stringMatching(/^https:\/\/ksp\.bj\/recouvrement\//),
-            link_expires_on: '20 décembre 2026',
           }),
           idempotencyKey: expect.stringMatching(new RegExp(`^notice:${caseId}:`)),
         }),
@@ -133,7 +134,7 @@ describe('tâche de la procédure amiable (UC-RC-15, 18, 26, 27)', () => {
   });
 
   describe('avancement et relance amiable (étapes 1 et 3, UC-RC-18)', () => {
-    it('sans réponse en 8 jours : relance amiable, message J0 avec un lien renouvelé, appels au chargé', async () => {
+    it('sans réponse en 8 jours : relance amiable, message J0 avec le même lien, appels au chargé', async () => {
       await start();
       await run();
       const firstLink = world.deps.debtorAccess.store.activeOf(debtorId)!;
@@ -148,7 +149,9 @@ describe('tâche de la procédure amiable (UC-RC-15, 18, 26, 27)', () => {
         changedBy: 'system',
       });
       expect(world.notifier.sent.at(-1)).toMatchObject({ message: 'reminder' });
-      expect(world.deps.debtorAccess.store.activeOf(debtorId)!.id).not.toBe(firstLink.id);
+      // Le même lien que la notification du mandat (ADR-061 amendé).
+      expect(world.deps.debtorAccess.store.activeOf(debtorId)!.id).toBe(firstLink.id);
+      expect(world.notifier.sent.at(-1)!.variables['link']).toBe(world.notifier.sent[0]!.variables['link']);
 
       // J3 : appel à passer, soldé par l'appel sortant du chargé.
       at(world, '2026-12-01T09:00:00.000Z');
@@ -200,6 +203,48 @@ describe('tâche de la procédure amiable (UC-RC-15, 18, 26, 27)', () => {
       expect(evidence('stage.escalation_proposed')).toHaveLength(1);
     });
 
+    it('séquence réglée au back-office : ses jours et ses actions, pour la tâche et « Ma journée »', async () => {
+      await start();
+      world.deps.settings.row = {
+        values: {
+          ...DEFAULT_FULL_SETTINGS,
+          amicableSequence: [
+            { offsetDays: 0, action: 'message' },
+            { offsetDays: 2, action: 'letter_or_email' },
+            { offsetDays: 5, action: 'call' },
+          ],
+        },
+        updatedAt: NOW,
+        updatedBy: null,
+      };
+      await run();
+      at(world, '2026-11-28T09:00:00.000Z');
+      expect(await run()).toMatchObject({ stagesAdvanced: 1, messagesSent: 1 });
+      const step = () =>
+        messages('amicable_step').map((message) => [message.dedupeKey.split(':').at(-1), message.status]);
+      expect(step()).toEqual([['0', 'sent']]);
+      const queue = () => asAgent(world, () => world.useCases.getMyWorkQueue.execute({ day: '' }));
+      // J1 : rien ; l'appel par défaut de J3 n'existe plus.
+      at(world, '2026-11-29T09:00:00.000Z');
+      await run();
+      expect(step()).toHaveLength(1);
+      // J2 : courrier ou e-mail, parti seul par e-mail.
+      at(world, '2026-11-30T09:00:00.000Z');
+      expect((await run()).messagesSent).toBe(1);
+      expect(step()).toEqual([
+        ['0', 'sent'],
+        ['1', 'sent'],
+      ]);
+      expect(world.notifier.sent.at(-1)).toMatchObject({ message: 'reminder', channel: 'email' });
+      at(world, '2026-12-01T09:00:00.000Z');
+      expect(await queue()).toEqual([]);
+      // J5 : appel au chargé.
+      at(world, '2026-12-03T09:00:00.000Z');
+      expect(await queue()).toEqual([
+        expect.objectContaining({ kind: 'reminder_due', note: 'Appel de relance amiable (J5)' }),
+      ]);
+    });
+
     it('un échéancier en cours d’accord retient le dossier à la notification', async () => {
       await start();
       await run();
@@ -218,12 +263,11 @@ describe('tâche de la procédure amiable (UC-RC-15, 18, 26, 27)', () => {
 
   describe('échéancier signé (étape 2, R-EC-03)', () => {
     async function signedPlan() {
-      const plan = await world.useCases.proposeDebtorPaymentPlan.execute({
+      const plan = await approvedDebtorPlan(world, {
         caseId,
         debtorId,
         idempotencyKey: 'plan-key-0001',
         terms: IN_SCALE,
-        message: '',
       });
       await world.useCases.recordPlanSignature.execute({
         eventId: '0192f1c4-0000-7000-8000-00000000e001',
@@ -269,7 +313,28 @@ describe('tâche de la procédure amiable (UC-RC-15, 18, 26, 27)', () => {
       at(world, '2027-01-04T09:00:00.000Z');
       expect((await run()).installmentsMissed).toBe(0);
       at(world, '2027-01-05T09:00:00.000Z');
-      expect((await run()).installmentsMissed).toBe(1);
+      expect(await run()).toMatchObject({ installmentsMissed: 1, missedNoticesQueued: 1 });
+      // Message au débiteur : montant, date, lien de paiement, seuil de rupture ; un seul.
+      expect(messages('installment_missed')).toEqual([
+        expect.objectContaining({
+          status: 'sent',
+          message: 'installment_missed',
+          dedupeKey: `installment-missed:${plan.installments[1]!.id}`,
+          variables: { amount: '135 000 FCFA', due_on: '30 décembre 2026', missed_limit: '2' },
+        }),
+      ]);
+      expect(world.notifier.sent.at(-1)).toMatchObject({
+        message: 'installment_missed',
+        variables: expect.objectContaining({
+          amount: '135 000 FCFA',
+          due_on: '30 décembre 2026',
+          missed_limit: '2',
+          link: world.notifier.sent[0]!.variables['link'],
+        }),
+      });
+      at(world, '2027-01-06T09:00:00.000Z');
+      expect(await run()).toMatchObject({ installmentsMissed: 0, missedNoticesQueued: 0 });
+      expect(world.notifier.sent.filter((sent) => sent.message === 'installment_missed')).toHaveLength(1);
       expect(eventsOf(world, 'recovery.plan.installment_missed').map((event) => event.payload)).toEqual([
         expect.objectContaining({
           planId: plan.id,
@@ -286,7 +351,14 @@ describe('tâche de la procédure amiable (UC-RC-15, 18, 26, 27)', () => {
       ).toEqual(['missed_installment']);
 
       at(world, '2027-02-05T09:00:00.000Z');
-      expect(await run()).toMatchObject({ installmentsMissed: 1, plansDefaulted: 1, stagesAdvanced: 1 });
+      // Seconde échéance manquée : l'échéancier est rompu du même coup, pas de message d'échéance manquée.
+      expect(await run()).toMatchObject({
+        installmentsMissed: 1,
+        plansDefaulted: 1,
+        stagesAdvanced: 1,
+        missedNoticesQueued: 0,
+      });
+      expect(messages('installment_missed')).toHaveLength(1);
       expect(world.store.planRows.get(plan.id)!.status).toBe('defaulted');
       expect(eventsOf(world, 'recovery.plan.defaulted').map((event) => event.payload)).toEqual([
         expect.objectContaining({ planId: plan.id, missedCount: 2 }),
@@ -294,6 +366,57 @@ describe('tâche de la procédure amiable (UC-RC-15, 18, 26, 27)', () => {
       expect(caseOf(world, caseId).stage).toBe('amicable');
       // La relance amiable commence aussitôt : message J0.
       expect(messages('amicable_step')).toEqual([expect.objectContaining({ status: 'sent' })]);
+    });
+
+    it('rappel avant échéance et message d’échéance manquée réglés : 0 = rappel le jour même seulement', async () => {
+      await start();
+      world.deps.settings.row = {
+        values: { ...DEFAULT_FULL_SETTINGS, installmentReminderDaysBefore: 0 },
+        updatedAt: NOW,
+        updatedBy: null,
+      };
+      await signedPlan();
+      await run();
+      at(world, '2026-11-27T09:00:00.000Z');
+      await run();
+      expect(messages('installment_reminder')).toEqual([]);
+      at(world, '2026-11-30T09:00:00.000Z');
+      await run();
+      expect(messages('installment_reminder').map((message) => message.dedupeKey.split(':').at(-1))).toEqual([
+        'due_day',
+      ]);
+      // Réglé à 7 jours : rappel le 23 décembre pour l'échéance du 30.
+      world.deps.settings.row = {
+        values: { ...DEFAULT_FULL_SETTINGS, installmentReminderDaysBefore: 7 },
+        updatedAt: NOW,
+        updatedBy: null,
+      };
+      collect(world, caseId, 75_000);
+      at(world, '2026-12-23T09:00:00.000Z');
+      await run();
+      expect(messages('installment_reminder').map((message) => message.variables['due_on'])).toEqual([
+        '30 novembre 2026',
+        '30 décembre 2026',
+      ]);
+    });
+
+    it('échéance manquée un jour férié : message différé au lendemain, sans doublon', async () => {
+      await start();
+      await signedPlan();
+      await run();
+      collect(world, caseId, 75_000);
+      await asStaff(ADMIN_ID, ['recovery_admin'], () =>
+        world.useCases.setHolidays.execute({
+          year: 2027,
+          holidays: [{ date: '2027-01-05', label: 'Fête du Vodoun (essai)' }],
+        }),
+      );
+      at(world, '2027-01-05T09:00:00.000Z');
+      expect(await run()).toMatchObject({ installmentsMissed: 1, missedNoticesQueued: 1, messagesSent: 0 });
+      expect(messages('installment_missed')[0]!.status).toBe('pending');
+      at(world, '2027-01-06T09:00:00.000Z');
+      expect(await run()).toMatchObject({ missedNoticesQueued: 0, messagesSent: 1 });
+      expect(messages('installment_missed')[0]!.status).toBe('sent');
     });
 
     it('dossier clos (accord exécuté, abandon) : échéancier arrêté sans échéance manquée', async () => {
@@ -357,12 +480,11 @@ describe('tâche de la procédure amiable (UC-RC-15, 18, 26, 27)', () => {
   describe('décisions et remises échues (R-EC-01, R-PR-05)', () => {
     it('sans réponse du créancier en 3 jours : échéancier hors barème et remise refusés', async () => {
       await start();
-      const plan = await world.useCases.proposeDebtorPaymentPlan.execute({
+      const plan = await approvedDebtorPlan(world, {
         caseId,
         debtorId,
         idempotencyKey: 'plan-key-0001',
         terms: { ...IN_SCALE, firstAmount: 30_000 },
-        message: '',
       });
       await asSupervisor(world, () =>
         world.useCases.approvePaymentPlan.execute({ planId: plan.id, decision: 'approve', note: '' }),
