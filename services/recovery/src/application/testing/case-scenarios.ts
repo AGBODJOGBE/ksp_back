@@ -48,7 +48,8 @@ export const STUDY_RULE_ID = '0192f1c4-0000-7000-8000-0000000575d1';
 
 /**
  * Grille publiée : frais par tranche du dû (10 000 jusqu'à 500 000, 25 000 jusqu'à 2 000 000, 50 000
- * au-delà), commission par étape (10, 15, 20 %), forfait d'étude de 5 000 FCFA.
+ * au-delà), commission par étape (10, 15, 20 %), et une ancienne règle de forfait d'étude de 5 000 FCFA
+ * (obsolète, publiée avant sa suppression) : elle doit rester ignorée.
  */
 export function caseWorld(options: { studyFee?: boolean } = {}) {
   const wallet = new MemoryWallet();

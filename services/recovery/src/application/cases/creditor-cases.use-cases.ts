@@ -3,7 +3,7 @@ import { AppError } from '@ksp/platform';
 import { localDay } from '../../domain/calendar';
 import { changeStatus } from '../../domain/case';
 import { type PlanOffer } from '../../domain/payment-plan';
-import { caseFee, type PricingObject, type PricingRule, resolveRule, studyFee } from '../../domain/pricing';
+import { caseFee, type PricingObject, type PricingRule, resolveRule } from '../../domain/pricing';
 import {
   type Clock,
   type Directory,
@@ -38,7 +38,9 @@ import {
   debtorDisplayName,
   emptyCase,
   evidenceEntry,
+  evidenceFiles,
   nameTokens,
+  requireClaimsEvidence,
   requireIdempotencyKey,
   requirePage,
   stableId,
@@ -47,6 +49,7 @@ import { type CaseSummaryView, caseView, type CaseView, summaryViews } from './c
 import { persist } from './case-writes';
 import {
   type CaseDocumentData,
+  type CaseFilingRepository,
   type CaseImportRepository,
   type CaseListFilter,
   type CaseQueries,
@@ -67,6 +70,8 @@ export interface CaseDeps {
   cases: CaseRepository;
   caseQueries: CaseQueries;
   imports: CaseImportRepository;
+  /** Dépôts groupés (ADR-060, complément du 2026-12-01). */
+  filings: CaseFilingRepository;
   preferences: CreditorPreferencesStore;
   creditorProfiles: CreditorProfiles;
   spreadsheets: SpreadsheetReader;
@@ -109,7 +114,7 @@ export function requireMinimum(due: number, settings: FullSettings): void {
   if (due < minimum) throw RecoveryErrors.amountBelowMinimum(minimum);
 }
 
-function contentDue(content: CaseContent): number {
+export function contentDue(content: Pick<CaseContent, 'claims' | 'interests' | 'alreadyPaid'>): number {
   return (
     content.claims.reduce((sum, claim) => sum + claim.principal, 0) + content.interests - content.alreadyPaid
   );
@@ -125,7 +130,10 @@ export function similarityProbe(record: Pick<RecoveryCaseRecord, 'debtors' | 'cl
   };
 }
 
-/** Saisie d'un dossier enregistré, pour comparer un rejeu de création (pièces exclues). */
+/**
+ * Saisie d'un dossier enregistré, pour comparer un rejeu de création (pièces et leurs rattachements
+ * exclus : des pièces peuvent s'ajouter après la création).
+ */
 function storedContent(record: RecoveryCaseRecord): Omit<CaseContent, 'evidenceFileIds'> {
   return {
     kind: record.kind as CaseContent['kind'],
@@ -150,6 +158,7 @@ function storedContent(record: RecoveryCaseRecord): Omit<CaseContent, 'evidenceF
       principal: claim.principal,
       dueDate: claim.dueDate,
       description: claim.description,
+      evidenceFileIds: [],
     })),
     interests: record.interests,
     alreadyPaid: record.claims.reduce((sum, claim) => sum + claim.paidBefore, 0),
@@ -161,11 +170,24 @@ function storedContent(record: RecoveryCaseRecord): Omit<CaseContent, 'evidenceF
 
 function withoutEvidence(content: CaseContent): Omit<CaseContent, 'evidenceFileIds'> {
   const { evidenceFileIds: _evidence, ...rest } = content;
-  return rest;
+  return { ...rest, claims: rest.claims.map((claim) => ({ ...claim, evidenceFileIds: [] })) };
+}
+
+/**
+ * Rejeu d'une création : le dossier enregistré porte-t-il la même saisie ? Sans barème saisi, celui
+ * copié des préférences du créancier à la création n'entre pas dans la comparaison.
+ */
+export function sameContent(record: RecoveryCaseRecord, content: CaseContent): boolean {
+  const expected = withoutEvidence(content);
+  const stored = storedContent(record);
+  return (
+    JSON.stringify(expected.planScale === null ? { ...stored, planScale: null } : stored) ===
+    JSON.stringify(expected)
+  );
 }
 
 /** Pièce justificative déposée par le créancier. */
-function evidenceDocument(
+export function evidenceDocument(
   ids: IdGenerator,
   fileId: string,
   label: string,
@@ -186,7 +208,7 @@ function evidenceDocument(
 }
 
 /** Pièces et preuve de reconnaissance rattachées au dossier chez file (idempotent pour le même objet). */
-async function attachFiles(files: Files, caseId: string, fileIds: readonly string[], ownerId: string) {
+export async function attachFiles(files: Files, caseId: string, fileIds: readonly string[], ownerId: string) {
   for (const fileId of fileIds) await files.attach({ fileId, subject: caseSubject(caseId), ownerId });
 }
 
@@ -213,7 +235,7 @@ export class CreateCaseUseCase {
     requireMinimum(contentDue(content), settings);
 
     const replay = async (existing: RecoveryCaseRecord) => {
-      if (JSON.stringify(storedContent(existing)) !== JSON.stringify(withoutEvidence(content))) {
+      if (!sameContent(existing, content)) {
         throw RecoveryErrors.keyReused();
       }
       return this.result(existing, settings, now, false);
@@ -303,6 +325,8 @@ export class UpdateCaseUseCase {
     }
     if (!input.input) throw RecoveryErrors.invalid('input', 'Saisie du dossier obligatoire.');
     const content = caseContentFrom(input.input, localDay(now));
+    // Saisie sans rattachement (compatibilité) : chaque pièce du dossier vaut pour toutes ses créances.
+    const linked = input.input.claims.some((claim) => (claim.evidenceFileIds ?? []).length > 0);
     const note = input.completionNote?.trim() ?? '';
     if (note.length > 2000) throw RecoveryErrors.invalid('completionNote', '2 000 caractères au plus.');
     const { settings } = await loadSettings(this.deps.settings);
@@ -341,6 +365,10 @@ export class UpdateCaseUseCase {
         ),
       ],
     };
+    if (!linked) {
+      const all = [...evidenceFiles(next)];
+      next = { ...next, claims: next.claims.map((claim) => ({ ...claim, evidenceFileIds: all })) };
+    }
     const actor = creditorActor(creditor.userId);
     const changes = noChanges();
     if (record.status === 'draft') {
@@ -374,13 +402,19 @@ export class UpdateCaseUseCase {
 
 /**
  * Justificatif ajouté à un dossier (AddCaseDocument) : fichier déjà envoyé par file (finalité
- * `recovery_evidence`), rattaché au dossier au nom du créancier ; 20 pièces au plus. Le même fichier
- * ajouté deux fois rend la même pièce.
+ * `recovery_evidence`), rattaché au dossier au nom du créancier ; 20 pièces au plus. La pièce prouve
+ * les créances désignées (`claimIds`), ou toutes les créances du dossier si aucune n'est désignée. Le
+ * même fichier ajouté deux fois rend la même pièce, rattachée en plus aux créances désignées.
  */
 export class AddCaseDocumentUseCase {
   constructor(private readonly deps: CaseDeps) {}
 
-  async execute(input: { caseId: string; fileId: string; label: string }): Promise<CaseDocumentData> {
+  async execute(input: {
+    caseId: string;
+    fileId: string;
+    label: string;
+    claimIds?: readonly string[];
+  }): Promise<CaseDocumentData & { claimIds: string[] }> {
     const creditor = creditorWriter();
     const now = this.deps.clock.now();
     const record = requireOwnCase(await this.deps.cases.find(requireCaseId(input.caseId)), creditor);
@@ -391,8 +425,30 @@ export class AddCaseDocumentUseCase {
     const fileId = input.fileId.toLowerCase();
     const label = input.label?.trim() || 'Justificatif';
     if (label.length > 140) throw RecoveryErrors.invalid('label', '140 caractères au plus.');
+    const targets = claimTargets(record, input.claimIds ?? []);
+    const claims = record.claims.map((claim) =>
+      targets.has(claim.id) && !claim.evidenceFileIds.includes(fileId)
+        ? { ...claim, evidenceFileIds: [...claim.evidenceFileIds, fileId] }
+        : claim,
+    );
+    const relinked = claims.some((claim, index) => claim !== record.claims[index]);
+    const proven = (list: typeof claims) =>
+      list.filter((claim) => claim.evidenceFileIds.includes(fileId)).map((claim) => claim.id);
     const known = record.documents.find((document) => document.fileId === fileId);
-    if (known) return known;
+    if (known) {
+      if (!relinked || known.kind !== 'evidence') return { ...known, claimIds: proven(record.claims) };
+      const changes = noChanges();
+      changes.evidence.push(
+        evidenceEntry(this.deps.ids, record, now, creditorActor(creditor.userId), {
+          action: 'document.linked',
+          kind: 'document',
+          summary: 'Pièce justificative rattachée à d’autres créances par le créancier',
+          ref: { type: 'file', id: fileId },
+        }),
+      );
+      await persist(this.deps.cases, { ...record, claims }, changes, { now, claimEvidence: true });
+      return { ...known, claimIds: proven(claims) };
+    }
     if (record.documents.filter((document) => document.kind === 'evidence').length >= MAX_EVIDENCE) {
       throw RecoveryErrors.invalid('fileId', `${MAX_EVIDENCE} pièces au plus.`);
     }
@@ -403,19 +459,38 @@ export class AddCaseDocumentUseCase {
       evidenceEntry(this.deps.ids, record, now, creditorActor(creditor.userId), {
         action: 'document.added',
         kind: 'document',
-        summary: 'Pièce justificative ajoutée par le créancier',
+        summary: `Pièce justificative ajoutée par le créancier (${targets.size} créance(s) prouvée(s))`,
         ref: { type: 'file', id: fileId },
       }),
     );
-    await persist(this.deps.cases, { ...record, documents: [...record.documents, document] }, changes, {
-      now,
-    });
-    return document;
+    await persist(
+      this.deps.cases,
+      { ...record, claims, documents: [...record.documents, document] },
+      changes,
+      { now, claimEvidence: true },
+    );
+    return { ...document, claimIds: proven(claims) };
   }
 }
 
+/** Créances que prouve une pièce ajoutée : celles désignées (du dossier), sinon toutes. */
+function claimTargets(record: RecoveryCaseRecord, claimIds: readonly string[]): Set<string> {
+  if (claimIds.length === 0) return new Set(record.claims.map((claim) => claim.id));
+  if (claimIds.length > 200) throw RecoveryErrors.invalid('claimIds', '200 créances au plus.');
+  const own = new Set(record.claims.map((claim) => claim.id));
+  return new Set(
+    claimIds.map((id, index) => {
+      const claimId = (id ?? '').toLowerCase();
+      if (!UUID.test(claimId) || !own.has(claimId)) {
+        throw RecoveryErrors.invalid(`claimIds[${index}]`, 'Créance inconnue dans ce dossier.');
+      }
+      return claimId;
+    }),
+  );
+}
+
 /** Règle publiée applicable au dossier pour un objet (tarif négocié du créancier prioritaire). */
-async function applicableRule(
+export async function applicableRule(
   rules: PricingRuleStore,
   object: PricingObject,
   record: RecoveryCaseRecord,
@@ -450,28 +525,30 @@ export function successFeePercent(rule: PricingRule): number {
 
 const oneLine = (text: string, max: number) => text.replace(/\s+/g, ' ').trim().slice(0, max);
 
-/** Variables du modèle `recovery_mandate` v1 (document) : jamais conservées par document. */
-export function mandateVariables(
+/** Mandant imprimé sur le mandat (modèles `recovery_mandate` et `recovery_group_mandate`). */
+export function mandateCreditor(creditor: CreditorProfile): Record<string, unknown> {
+  return {
+    name: oneLine(creditor.name || 'Créancier', 200),
+    kind: creditor.kind,
+    ...(creditor.identification ? { identification: oneLine(creditor.identification, 100) } : {}),
+    address: oneLine(creditor.address || 'Non communiquée', 300),
+    ...(creditor.phone ? { phoneE164: creditor.phone } : {}),
+    ...(creditor.email ? { email: creditor.email } : {}),
+    ...(creditor.representative ? { representative: oneLine(creditor.representative, 200) } : {}),
+  };
+}
+
+/** Débiteur, créance et rémunération d'un dossier imprimés sur le mandat (seul ou groupé). */
+export function mandateCase(
   record: RecoveryCaseRecord,
-  creditor: CreditorProfile,
   fee: number,
   commissionRule: PricingRule,
-): Record<string, unknown> {
+): { debtor: Record<string, unknown>; claim: Record<string, unknown>; fees: Record<string, unknown> } {
   const main = record.debtors[0]!;
   const phone = main.contacts.find((contact) => contact.channel === 'phone' && contact.valid)?.value;
   const references = record.claims.map((claim) => claim.reference).join(', ');
   const cause = `${NATURE_LABELS[record.nature] ?? 'Créance'} — références : ${references}`;
   return {
-    caseReference: record.number,
-    creditor: {
-      name: oneLine(creditor.name || 'Créancier', 200),
-      kind: creditor.kind,
-      ...(creditor.identification ? { identification: oneLine(creditor.identification, 100) } : {}),
-      address: oneLine(creditor.address || 'Non communiquée', 300),
-      ...(creditor.phone ? { phoneE164: creditor.phone } : {}),
-      ...(creditor.email ? { email: creditor.email } : {}),
-      ...(creditor.representative ? { representative: oneLine(creditor.representative, 200) } : {}),
-    },
     debtor: {
       name: oneLine(debtorDisplayName(main), 200),
       ...(main.address ? { address: oneLine(main.address, 300) } : {}),
@@ -487,16 +564,35 @@ export function mandateVariables(
       ),
     },
     fees: { successFeePercent: successFeePercent(commissionRule), ...(fee > 0 ? { fixedFee: fee } : {}) },
+  };
+}
+
+/**
+ * Variables du modèle `recovery_mandate` (document, dernière version : les frais y sont les frais
+ * d'étude du dossier, non remboursables) : jamais conservées par document.
+ */
+export function mandateVariables(
+  record: RecoveryCaseRecord,
+  creditor: CreditorProfile,
+  fee: number,
+  commissionRule: PricingRule,
+): Record<string, unknown> {
+  return {
+    caseReference: record.number,
+    creditor: mandateCreditor(creditor),
+    ...mandateCase(record, fee, commissionRule),
     durationMonths: MANDATE_DURATION_MONTHS,
   };
 }
 
 /**
- * Préparation du mandat (PrepareMandate, R-SD-03) : sur un brouillon complet (une pièce au moins,
- * montant minimum), dossiers semblables confirmés (R-SD-06). Fige les règles des frais, de la
- * commission et du forfait d'étude (R-CO-02), produit le mandat (document, modèle `recovery_mandate`)
- * et demande sa signature par code au créancier connecté. Le dossier passe « frais à payer » à la
- * signature (`document.signature.completed`). Rejouée avec la même saisie, elle rend le même mandat.
+ * Préparation du mandat (PrepareMandate, R-SD-03) : sur un brouillon complet (chaque créance prouvée
+ * par une pièce, montant minimum), dossiers semblables confirmés (R-SD-06). Fige les règles des frais
+ * (frais d'étude du dossier, non remboursables) et de la commission (R-CO-02), produit le mandat
+ * (document, modèle `recovery_mandate`, dernière version) et demande sa signature par code au
+ * créancier connecté. Le dossier passe « frais à payer » à la signature
+ * (`document.signature.completed`). Rejouée avec la même saisie, elle rend le même mandat. Un dossier
+ * d'un dépôt groupé se signe avec son dépôt (PrepareFilingMandate).
  */
 export class PrepareMandateUseCase {
   constructor(private readonly deps: CaseDeps) {}
@@ -509,15 +605,11 @@ export class PrepareMandateUseCase {
     const creditor = creditorWriter();
     const now = this.deps.clock.now();
     const record = requireOwnCase(await this.deps.cases.find(requireCaseId(input.caseId)), creditor);
+    if (record.filingId) throw CaseErrors.partOfFiling(record.status, record.filingId);
     if (record.status !== 'draft') {
       throw CaseErrors.invalidTransition(record.status, 'Le mandat se prépare sur un brouillon.');
     }
-    if (!record.documents.some((document) => document.kind === 'evidence')) {
-      throw RecoveryErrors.invalid(
-        'evidenceFileIds',
-        'Au moins une pièce prouvant la créance avant le mandat.',
-      );
-    }
+    requireClaimsEvidence(record);
     const { settings } = await loadSettings(this.deps.settings);
     const due = amountDue(record);
     requireMinimum(due, settings);
@@ -533,9 +625,7 @@ export class PrepareMandateUseCase {
     if (!feeRule) throw RecoveryErrors.noApplicableRule('case_fee');
     const commissionRule = await applicableRule(this.deps.rules, 'recovery_commission', record, now);
     if (!commissionRule) throw RecoveryErrors.noApplicableRule('recovery_commission');
-    const studyRule = await applicableRule(this.deps.rules, 'study_fee', record, now);
     const fee = caseFee(feeRule, due).amount;
-    const retained = studyRule ? studyFee(studyRule, fee) : 0;
 
     const profile = await this.deps.creditorProfiles.profile(creditor);
     const variables = mandateVariables(record, profile, fee, commissionRule);
@@ -570,10 +660,10 @@ export class PrepareMandateUseCase {
         commissionRuleId: commissionRule.id,
         commissionRuleVersion: commissionRule.version,
         commissionSummary: describeCommission(commissionRule),
-        studyFeeRuleId: studyRule?.id ?? null,
-        studyFeeRuleVersion: studyRule?.version ?? null,
+        studyFeeRuleId: null,
+        studyFeeRuleVersion: null,
       },
-      fee: { ...record.fee, amount: fee, studyFee: retained },
+      fee: { ...record.fee, amount: fee, studyFee: 0 },
     };
     const changes = noChanges();
     changes.evidence.push(
@@ -581,8 +671,8 @@ export class PrepareMandateUseCase {
         action: 'mandate.prepared',
         kind: 'document',
         summary:
-          `Mandat ${document.number} préparé, en attente de la signature du créancier ; frais de ` +
-          `dossier ${formatXof(fee)}`,
+          `Mandat ${document.number} préparé, en attente de la signature du créancier ; frais d’étude ` +
+          `du dossier ${formatXof(fee)}, non remboursables`,
         ref: { type: 'document', id: document.id },
       }),
     );
@@ -595,20 +685,31 @@ export class PrepareMandateUseCase {
   }
 }
 
-/** Dossiers semblables non confirmés (R-SD-06) : leurs numéros, pour les montrer au créancier. */
-function duplicatesError(numbers: readonly string[]): AppError {
+/**
+ * Dossiers semblables non confirmés (R-SD-06) : leurs numéros, pour les montrer au créancier ; pour
+ * un dépôt groupé, aussi le détail par dossier du dépôt (`byCase`).
+ */
+export function duplicatesError(
+  numbers: readonly string[],
+  byCase?: readonly { caseId: string; caseNumber: string; duplicates: readonly string[] }[],
+): AppError {
   return AppError.invalid(
     'RECOVERY_VALIDATION_FAILED',
     'Des dossiers semblables sont déjà ouverts : confirmez-les avant de préparer le mandat.',
-    { field: 'duplicatesAcknowledged', duplicates: [...numbers] },
+    {
+      field: 'duplicatesAcknowledged',
+      duplicates: [...new Set(numbers)],
+      ...(byCase ? { byCase: byCase.map((item) => ({ ...item, duplicates: [...item.duplicates] })) } : {}),
+    },
   );
 }
 
 /**
  * Paiement des frais de dossier (PayCaseFee, R-SD-04) : un débit du portefeuille prépayé du contexte
- * actif, puis le dossier part en examen. Mandat non signé : RECOVERY_MANDATE_NOT_SIGNED ; solde
- * insuffisant : RECOVERY_INSUFFICIENT_FUNDS, à rejouer après recharge. La clé du débit est propre au
- * dossier : un rejeu, quelle que soit la clé du client, ne débite jamais deux fois.
+ * actif (frais d'étude du dossier, jamais remboursés), puis le dossier part en examen. Mandat non
+ * signé : RECOVERY_MANDATE_NOT_SIGNED ; solde insuffisant : RECOVERY_INSUFFICIENT_FUNDS, à rejouer
+ * après recharge. La clé du débit est propre au dossier : un rejeu, quelle que soit la clé du client,
+ * ne débite jamais deux fois. Un dossier d'un dépôt groupé se paie avec son dépôt (PayFilingFee).
  */
 export class PayCaseFeeUseCase {
   constructor(private readonly deps: CaseDeps) {}
@@ -620,6 +721,7 @@ export class PayCaseFeeUseCase {
     const record = requireOwnCase(await this.deps.cases.find(requireCaseId(input.caseId)), creditor);
     const { settings } = await loadSettings(this.deps.settings);
     if (record.fee.paidAt) return caseView(this.deps, record, settings, now);
+    if (record.filingId) throw CaseErrors.partOfFiling(record.status, record.filingId);
     if (record.status === 'draft') throw CaseErrors.mandateNotSigned();
     if (record.status !== 'awaiting_fee') {
       throw CaseErrors.invalidTransition(

@@ -26,6 +26,13 @@ import {
   UpdateCaseUseCase,
 } from './creditor-cases.use-cases';
 import { GetMyPreferencesUseCase, UpdateMyPreferencesUseCase } from './creditor-preferences.use-cases';
+import {
+  CreateCaseFilingUseCase,
+  GetCaseFilingUseCase,
+  PayFilingFeeUseCase,
+  PrepareFilingMandateUseCase,
+  RecordFilingSignatureUseCase,
+} from './filings.use-cases';
 
 /** Cas d'usage des dossiers (lot R2) : espace du créancier, recevabilité, tâches et événements. */
 export function createCaseUseCases(deps: AdminCaseDeps) {
@@ -35,6 +42,10 @@ export function createCaseUseCases(deps: AdminCaseDeps) {
     addCaseDocument: new AddCaseDocumentUseCase(deps),
     prepareMandate: new PrepareMandateUseCase(deps),
     payCaseFee: new PayCaseFeeUseCase(deps),
+    createCaseFiling: new CreateCaseFilingUseCase(deps),
+    getCaseFiling: new GetCaseFilingUseCase(deps),
+    prepareFilingMandate: new PrepareFilingMandateUseCase(deps),
+    payFilingFee: new PayFilingFeeUseCase(deps),
     listMyCases: new ListMyCasesUseCase(deps),
     getMyCase: new GetMyCaseUseCase(deps),
     listMyCaseJournal: new ListMyCaseJournalUseCase(deps),
@@ -53,6 +64,7 @@ export function createCaseUseCases(deps: AdminCaseDeps) {
     assignCase: new AssignCaseUseCase(deps),
     watchCaseDeadlines: new WatchCaseDeadlinesUseCase(deps),
     recordMandateSignature: new RecordMandateSignatureUseCase(deps),
+    recordFilingSignature: new RecordFilingSignatureUseCase(deps),
   };
 }
 

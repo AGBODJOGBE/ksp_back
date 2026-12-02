@@ -177,7 +177,7 @@ describe('import de dossiers par tableur (R-SD-01, R-SD-02, UC-RC-02)', () => {
     expect(late.code).toBe('RECOVERY_INVALID_TRANSITION');
   });
 
-  it('un brouillon importé reçoit ses pièces avant le mandat', async () => {
+  it('un brouillon importé reçoit ses pièces créance par créance, puis le mandat groupé de son dépôt', async () => {
     const imported = await create();
     const confirmed = await asCreditor(() =>
       world.useCases.confirmCaseImport.execute({
@@ -185,20 +185,67 @@ describe('import de dossiers par tableur (R-SD-01, R-SD-02, UC-RC-02)', () => {
         idempotencyKey: 'confirm-key-001',
       }),
     );
-    const caseId = confirmed.caseIds[0]!;
-    const missing = await rejection(
+    // Les brouillons de l'import forment un dépôt groupé (50 dossiers au plus par dépôt).
+    expect(confirmed.filingIds).toHaveLength(1);
+    const filingId = confirmed.filingIds[0]!;
+    const [caseId, otherId] = confirmed.caseIds as [string, string];
+    expect(world.deps.cases.cases.get(caseId)!.filingId).toBe(filingId);
+    expect(world.deps.filings.filings.get(filingId)).toMatchObject({
+      number: 'DG-000001',
+      source: 'import',
+      importId: imported.record.id,
+    });
+    // Un dossier d'un dépôt se signe avec son dépôt.
+    const alone = await rejection(
       asCreditor(() => world.useCases.prepareMandate.execute({ caseId, duplicatesAcknowledged: false })),
     );
-    expect(missing).toMatchObject({
+    expect(alone).toMatchObject({ code: 'RECOVERY_INVALID_TRANSITION', details: { filingId } });
+    const prepareFiling = () =>
+      asCreditor(() =>
+        world.useCases.prepareFilingMandate.execute({ filingId, duplicatesAcknowledged: false }),
+      );
+    expect(await rejection(prepareFiling())).toMatchObject({
       code: 'RECOVERY_VALIDATION_FAILED',
-      details: { field: 'evidenceFileIds' },
+      details: { field: 'cases[0].evidenceFileIds' },
     });
+    // Une pièce pour la facture A-1 seulement : A-2 reste sans preuve.
+    const claims = world.deps.cases.cases.get(caseId)!.claims;
+    const first = await asCreditor(() =>
+      world.useCases.addCaseDocument.execute({
+        caseId,
+        fileId: FILE_1,
+        label: 'Facture A-1',
+        claimIds: [claims[0]!.id],
+      }),
+    );
+    expect(first.claimIds).toEqual([claims[0]!.id]);
+    expect(await rejection(prepareFiling())).toMatchObject({
+      code: 'RECOVERY_VALIDATION_FAILED',
+      details: { field: 'cases[0].claims[1].evidenceFileIds' },
+    });
+    // La même pièce sert aussi à la facture A-2 ; une créance inconnue est refusée.
+    const unknown = await rejection(
+      asCreditor(() =>
+        world.useCases.addCaseDocument.execute({ caseId, fileId: FILE_1, label: '', claimIds: [otherId] }),
+      ),
+    );
+    expect(unknown.details.field).toBe('claimIds[0]');
+    const both = await asCreditor(() =>
+      world.useCases.addCaseDocument.execute({
+        caseId,
+        fileId: FILE_1,
+        label: '',
+        claimIds: [claims[1]!.id],
+      }),
+    );
+    expect(both.claimIds).toEqual([claims[0]!.id, claims[1]!.id]);
+    expect(world.deps.cases.cases.get(caseId)!.documents).toHaveLength(1);
+    // Sans créance désignée, la pièce vaut pour toutes celles du dossier.
     await asCreditor(() =>
-      world.useCases.addCaseDocument.execute({ caseId, fileId: FILE_1, label: 'Factures A-1, A-2' }),
+      world.useCases.addCaseDocument.execute({ caseId: otherId, fileId: FILE_2, label: 'Facture B-1' }),
     );
-    const prepared = await asCreditor(() =>
-      world.useCases.prepareMandate.execute({ caseId, duplicatesAcknowledged: false }),
-    );
-    expect(prepared.view.record.fee.amount).toBe(10_000);
+    const prepared = await prepareFiling();
+    expect(prepared.view).toMatchObject({ status: 'pending_signature', feeTotal: 20_000, feesFrozen: true });
+    expect(prepared.view.cases.map((item) => item.fee)).toEqual([10_000, 10_000]);
   });
 });

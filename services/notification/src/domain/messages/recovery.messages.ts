@@ -138,25 +138,16 @@ export const RECOVERY_TEMPLATES: readonly EventTemplateDefinition[] = [
       `Compléter le dossier : ${v['link']}`,
     ),
   })),
-  creditor(
-    'recovery.case_rejected.customer',
-    'document',
-    { reason: TEXT },
-    (v) => ({
-      subject: subject(`Dossier ${v['case_number']} non retenu`, v),
-      text: lines(
-        greeting(v),
-        `Votre dossier ${v['case_number']} n'est pas retenu : ${v['reason']}.`,
-        v['refunded']
-          ? `Vos frais de dossier vous sont remboursés sur votre portefeuille KSP, moins le forfait ` +
-              `d'étude : ${v['refunded']}.`
-          : "Les frais de dossier réglés couvrent l'étude du dossier ; aucun autre montant ne vous sera " +
-              'demandé.',
-        `Détail : ${v['link']}`,
-      ),
-    }),
-    { refunded: AMOUNT },
-  ),
+  creditor('recovery.case_rejected.customer', 'document', { reason: TEXT }, (v) => ({
+    subject: subject(`Dossier ${v['case_number']} non retenu`, v),
+    text: lines(
+      greeting(v),
+      `Votre dossier ${v['case_number']} n'est pas retenu : ${v['reason']}.`,
+      "Les frais de dossier réglés sont les frais d'étude du dossier : ils ne sont pas remboursables, et " +
+        'aucun autre montant ne vous sera demandé.',
+      `Détail : ${v['link']}`,
+    ),
+  })),
   creditor(
     'recovery.decision_requested.customer',
     'important',

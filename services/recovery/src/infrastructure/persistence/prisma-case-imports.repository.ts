@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { type CaseImport as ImportRow, type CaseImportLine as LineRow } from '../../../prisma/generated';
 import {
   type CaseChanges,
+  type CaseFilingRecord,
   type CaseImportRecord,
   type CaseImportRepository,
   type ImportLineRecord,
@@ -11,6 +12,7 @@ import { type Holder, type PersonalData } from '../../application/ports';
 import { type ImportLineError, type ImportLineStatus, type ImportLineValues } from '../../domain/import';
 import { PrismaService } from '../prisma/prisma.service';
 import { UuidV7Generator } from '../system/system';
+import { insertFiling } from './prisma-case-filings.repository';
 import { CASE_PERSONAL_DATA, insertCase } from './prisma-cases.repository';
 import { isUniqueViolation, json, type Tx } from './prisma-case-rows';
 
@@ -21,8 +23,8 @@ class StaleImport extends Error {}
 
 /**
  * Imports de dossiers (R-SD-01, R-SD-02) : lignes lues chiffrées, compteurs, verrou optimiste. La
- * confirmation crée les brouillons (même écriture que CreateCase) et rattache les lignes dans une
- * seule transaction.
+ * confirmation crée les dépôts groupés et leurs brouillons (même écriture que CreateCase) et rattache
+ * les lignes dans une seule transaction.
  */
 @Injectable()
 export class PrismaCaseImportRepository implements CaseImportRepository {
@@ -33,7 +35,7 @@ export class PrismaCaseImportRepository implements CaseImportRepository {
     @Inject(CASE_PERSONAL_DATA) private readonly personal: PersonalData,
   ) {}
 
-  private toRecord(row: ImportRow & { lines: LineRow[] }): CaseImportRecord {
+  private toRecord(row: ImportRow & { lines: LineRow[] }, filingIds: string[]): CaseImportRecord {
     return {
       id: row.id,
       creditor: { type: row.creditorType, id: row.creditorId },
@@ -46,6 +48,7 @@ export class PrismaCaseImportRepository implements CaseImportRepository {
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
       version: row.version,
+      filingIds,
       lines: row.lines.map((line): ImportLineRecord => ({
         row: line.rowNumber,
         values: JSON.parse(
@@ -82,12 +85,22 @@ export class PrismaCaseImportRepository implements CaseImportRepository {
     });
   }
 
+  /** Dépôts groupés créés par la confirmation de l'import, dans l'ordre de leur numéro. */
+  private async filingIds(importId: string): Promise<string[]> {
+    const rows = await this.prisma.caseFiling.findMany({
+      where: { importId },
+      select: { id: true },
+      orderBy: { sequence: 'asc' },
+    });
+    return rows.map((row) => row.id);
+  }
+
   async find(id: string): Promise<CaseImportRecord | null> {
     const row = await this.prisma.caseImport.findUnique({
       where: { id },
       include: { lines: { orderBy: { rowNumber: 'asc' } } },
     });
-    return row ? this.toRecord(row) : null;
+    return row ? this.toRecord(row, await this.filingIds(row.id)) : null;
   }
 
   async findByIdempotencyKey(creditor: Holder, key: string): Promise<CaseImportRecord | null> {
@@ -101,7 +114,7 @@ export class PrismaCaseImportRepository implements CaseImportRepository {
       },
       include: { lines: { orderBy: { rowNumber: 'asc' } } },
     });
-    return row ? this.toRecord(row) : null;
+    return row ? this.toRecord(row, await this.filingIds(row.id)) : null;
   }
 
   async create(record: CaseImportRecord): Promise<'created' | 'duplicate'> {
@@ -161,11 +174,14 @@ export class PrismaCaseImportRepository implements CaseImportRepository {
   async confirm(
     record: CaseImportRecord,
     cases: readonly { record: RecoveryCaseRecord; changes: CaseChanges }[],
+    filings: readonly CaseFilingRecord[],
   ): Promise<RecoveryCaseRecord[] | 'stale'> {
     try {
       return await this.prisma.$transaction(
         async (tx) => {
           await this.bump(tx, record);
+          // Dépôts groupés d'abord : les dossiers y renvoient (50 au plus par dépôt).
+          for (const filing of filings) await insertFiling(tx, filing);
           const created: RecoveryCaseRecord[] = [];
           for (const draft of cases) {
             created.push(

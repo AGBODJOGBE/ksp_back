@@ -27,7 +27,8 @@ export type RateLimitCategory =
   | 'recovery_debtor'
   | 'recovery_debtor_payment'
   | 'recovery_debtor_upload'
-  | 'recovery_import';
+  | 'recovery_import'
+  | 'recovery_filing';
 
 export interface RateLimitRule {
   limit: number;
@@ -81,6 +82,8 @@ export const DEFAULT_RATE_LIMITS: RateLimitTable = {
   recovery_debtor_payment: { limit: 5, windowSeconds: 60, key: 'ip' },
   recovery_debtor_upload: { limit: 10, windowSeconds: 60, key: 'ip' },
   recovery_import: { limit: 5, windowSeconds: 60, key: 'user' },
+  // Dépôt groupé (ADR-060) : chaque envoi crée jusqu'à 50 dossiers et rattache leurs pièces.
+  recovery_filing: { limit: 5, windowSeconds: 60, key: 'user' },
 };
 
 /** Clé du compteur : une catégorie ne partage jamais ses compteurs avec une autre. */

@@ -1,4 +1,5 @@
 import { localDay, type LocalDay } from '../../domain/calendar';
+import { chunk, MAX_FILING_CASES } from '../../domain/filing';
 import { type ImportLineValues, type ImportRow, validateImport, type ValidRow } from '../../domain/import';
 import { loadSettings } from '../settings.use-cases';
 import { currentCreditor } from '../shared/access';
@@ -10,6 +11,7 @@ import { creditorActor, emptyCase, evidenceEntry, requireIdempotencyKey, stableI
 import { type CaseDeps } from './creditor-cases.use-cases';
 import {
   type CaseChanges,
+  type CaseFilingRecord,
   type CaseImportRecord,
   type ImportLineRecord,
   noChanges,
@@ -19,8 +21,9 @@ import {
 /**
  * Import de dossiers par tableur (R-SD-01, R-SD-02 ; UC-RC-02) : le fichier envoyé par file est lu et
  * contrôlé ligne par ligne (`validateImport` du domaine), sans rien créer ; les lignes en erreur se
- * corrigent ou s'ignorent en ligne ; la confirmation crée un brouillon par débiteur. Les valeurs lues
- * (coordonnées de débiteurs) sont chiffrées en base.
+ * corrigent ou s'ignorent en ligne ; la confirmation crée un brouillon par débiteur, regroupés en
+ * dépôts groupés de 50 dossiers au plus (ADR-060, complément du 2026-12-01) : chaque dépôt se signe
+ * et se paie en une fois. Les valeurs lues (coordonnées de débiteurs) sont chiffrées en base.
  */
 
 /** Lignes au plus par fichier (50 factures pour 12 débiteurs au critère du lot B). */
@@ -47,6 +50,8 @@ export interface ImportView {
   /** Dossiers prévus : un par débiteur valide (créés, une fois confirmé). */
   casesPlanned: number;
   caseIds: string[];
+  /** Dépôts groupés créés à la confirmation, dans l'ordre des lignes. */
+  filingIds: string[];
 }
 
 const isBlank = (values: ImportLineValues) => VALUE_FIELDS.every((field) => values[field].trim() === '');
@@ -74,7 +79,12 @@ function view(record: CaseImportRecord, casesPlanned: number): ImportView {
   const caseIds = [
     ...new Set(record.lines.map((line) => line.caseId).filter((id): id is string => id !== null)),
   ];
-  return { record, casesPlanned: record.status === 'confirmed' ? caseIds.length : casesPlanned, caseIds };
+  return {
+    record,
+    casesPlanned: record.status === 'confirmed' ? caseIds.length : casesPlanned,
+    caseIds,
+    filingIds: [...record.filingIds],
+  };
 }
 
 function sanitizeValues(values: Partial<ImportLineValues> | null): ImportLineValues {
@@ -127,12 +137,14 @@ function contentOfGroup(
         emails,
       },
     ],
+    // Pièces déposées ensuite, créance par créance (AddCaseDocument), avant le mandat.
     claims: rows.map((row) => ({
       reference: row.invoiceReference,
       nature: row.nature,
       principal: row.amount,
       dueDate: row.dueDate,
       description: row.description,
+      evidenceFileIds: [],
     })),
     interests: 0,
     alreadyPaid: 0,
@@ -208,6 +220,7 @@ export class CreateCaseImportUseCase {
       createdAt: now,
       updatedAt: now,
       version: 0,
+      filingIds: [],
       lines: rows.map((row) => ({
         row: row.row,
         values: sanitizeValues(row.values),
@@ -278,10 +291,16 @@ export class UpdateCaseImportLineUseCase {
   }
 }
 
+/** Dépôt groupé de la confirmation d'un import : identifiant stable par import et par rang. */
+export const importFilingId = (importId: string, index: number) =>
+  stableId('recovery_case_filing', 'import', importId, String(index));
+
 /**
  * Confirmation d'un import (ConfirmCaseImport) : un brouillon par débiteur à partir des lignes valides
- * (source `import`), créé avec les lignes rattachées dans une seule transaction. Les pièces se
- * déposent ensuite par dossier ; le mandat les exige. Rejouée, elle rend l'import confirmé.
+ * (source `import`), regroupés dans l'ordre des lignes en dépôts groupés de 50 dossiers au plus, créés
+ * avec les lignes rattachées dans une seule transaction. Les pièces se déposent ensuite par dossier,
+ * créance par créance ; le mandat groupé les exige. Chaque dépôt est signé (un code) et payé (un
+ * débit) en une fois. Rejouée, elle rend l'import confirmé.
  */
 export class ConfirmCaseImportUseCase {
   constructor(private readonly deps: CaseDeps) {}
@@ -302,13 +321,28 @@ export class ConfirmCaseImportUseCase {
     const defaultScale = (record.kind === 'b2b' ? preferences?.b2bScale : preferences?.b2cScale) ?? null;
 
     const caseOfRow = new Map<number, string>();
-    const cases: { record: RecoveryCaseRecord; changes: CaseChanges }[] = groups.map((group) => {
+    const filings: CaseFilingRecord[] = chunk(groups).map((_part, index) => ({
+      id: importFilingId(record.id, index),
+      number: '',
+      creditor: creditor.holder,
+      createdBy: creditor.userId,
+      source: 'import',
+      importId: record.id,
+      idempotencyKey: null,
+      mandate: null,
+      fee: { debitAttemptedAt: null, paidAt: null, debitTransactionId: null, total: 0 },
+      createdAt: now,
+      updatedAt: now,
+      version: 0,
+    }));
+    const cases: { record: RecoveryCaseRecord; changes: CaseChanges }[] = groups.map((group, index) => {
       const base = emptyCase({
         id: this.deps.ids.next(),
         creditor: creditor.holder,
         createdBy: creditor.userId,
         source: 'import',
         importId: record.id,
+        filingId: filings[Math.floor(index / MAX_FILING_CASES)]!.id,
         idempotencyKey: null,
         planScale: defaultScale,
         now,
@@ -321,8 +355,8 @@ export class ConfirmCaseImportUseCase {
           action: 'case.created',
           kind: 'status_changed',
           summary:
-            `Dossier créé par import (brouillon) : ${draft.claims.length} créance(s), montant dû ` +
-            `${formatXof(group.total)}`,
+            `Dossier créé par import dans un dépôt groupé (brouillon) : ${draft.claims.length} ` +
+            `créance(s), montant dû ${formatXof(group.total)}`,
         }),
       );
       return { record: draft, changes };
@@ -331,9 +365,10 @@ export class ConfirmCaseImportUseCase {
       ...record,
       status: 'confirmed',
       updatedAt: now,
+      filingIds: filings.map((filing) => filing.id),
       lines: lines.map((line) => ({ ...line, caseId: caseOfRow.get(line.row) ?? null })),
     };
-    const outcome = await this.deps.imports.confirm(confirmed, cases);
+    const outcome = await this.deps.imports.confirm(confirmed, cases, filings);
     if (outcome === 'stale') {
       const latest = await this.deps.imports.find(record.id);
       if (latest?.status === 'confirmed') return view(latest, 0);

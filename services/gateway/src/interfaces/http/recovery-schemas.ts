@@ -29,6 +29,7 @@ const claimInput = z.strictObject({
   amount: money,
   dueDate: day,
   description: z.string().max(300).optional(),
+  evidenceFileIds: z.array(z.guid()).max(20).optional(),
 });
 const priorEffort = z.strictObject({
   remindersCount: z.number().int().min(0).max(1000),
@@ -71,8 +72,13 @@ const updateCaseRequest = z.strictObject({
   input: caseInput,
   completionNote: z.string().max(2000).optional(),
 });
-const addDocumentRequest = z.strictObject({ fileId: z.guid(), label: z.string().min(1).max(140).optional() });
+const addDocumentRequest = z.strictObject({
+  fileId: z.guid(),
+  label: z.string().min(1).max(140).optional(),
+  claimIds: z.array(z.guid()).max(200).optional(),
+});
 const prepareMandateRequest = z.strictObject({ duplicatesAcknowledged: z.boolean().optional() });
+const createFilingRequest = z.strictObject({ cases: z.array(caseInput).min(1).max(50) });
 const createImportRequest = z.strictObject({
   kind: z.enum(['b2b', 'b2c']),
   fileId: z.guid(),
@@ -374,6 +380,8 @@ export const recoveryBodies = {
   recoveryUpdateCase: updateCaseRequest,
   recoveryAddCaseDocument: addDocumentRequest,
   recoveryPrepareMandate: prepareMandateRequest,
+  recoveryCreateCaseFiling: createFilingRequest,
+  recoveryPrepareFilingMandate: prepareMandateRequest,
   recoveryCreateCaseImport: createImportRequest,
   recoveryUpdateCaseImportLine: updateImportLineRequest,
   recoveryAnswerDecision: answerDecisionRequest,

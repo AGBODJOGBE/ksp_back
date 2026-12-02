@@ -406,17 +406,9 @@ export const WHATSAPP_EVENT_TEMPLATES: Readonly<Record<string, WhatsAppTemplateS
     'due_on',
     'link',
   ]),
-  // Deux modèles : sans ou avec un remboursement des frais de dossier.
-  'recovery.case_rejected.customer': {
-    name: (v) => (v['refunded'] ? 'ksp_recovery_case_rejected_refund' : 'ksp_recovery_case_rejected'),
-    parameters: (v) => [
-      name(v),
-      v['case_number'] ?? '',
-      v['reason'] ?? '',
-      ...(v['refunded'] ? [v['refunded']] : []),
-      v['link'] ?? '',
-    ],
-  },
+  // Frais de dossier = frais d'étude, jamais remboursés (2026-12-01) : un seul modèle, le modèle
+  // « avec remboursement » (ksp_recovery_case_rejected_refund) n'est plus envoyé.
+  'recovery.case_rejected.customer': spec('ksp_recovery_case_rejected', ['case_number', 'reason', 'link']),
   'recovery.decision_requested.customer': spec('ksp_recovery_decision_requested', [
     'case_number',
     'decision',

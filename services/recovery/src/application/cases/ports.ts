@@ -56,7 +56,11 @@ export interface DebtorData {
   contacts: DebtorContactData[];
 }
 
-/** Créance : une facture ou une autre référence ; `paidBefore` = paiements reçus avant l'envoi. */
+/**
+ * Créance : une facture ou une autre référence ; `paidBefore` = paiements reçus avant l'envoi ;
+ * `evidenceFileIds` = pièces du dossier (fichiers) qui la prouvent, une pièce pouvant servir à
+ * plusieurs créances (dépôt groupé, ADR-060).
+ */
 export interface ClaimData {
   id: string;
   reference: string;
@@ -65,6 +69,7 @@ export interface ClaimData {
   dueDate: LocalDay;
   description: string | null;
   paidBefore: number;
+  evidenceFileIds: string[];
 }
 
 /** Démarches déjà faites par le créancier (4.1, étape 5). */
@@ -105,17 +110,20 @@ export interface FrozenPricing {
   commissionRuleId: string;
   commissionRuleVersion: number;
   commissionSummary: string;
+  /** Obsolète (forfait d'étude supprimé) : toujours null. */
   studyFeeRuleId: string | null;
   studyFeeRuleVersion: number | null;
 }
 
 /**
- * Frais de dossier (R-SD-04) : un débit du portefeuille prépayé pour la totalité. Un dossier refusé ou
- * classé est remboursé de ce débit en entier, puis débité du forfait d'étude ; chaque étape garde sa
- * transaction, pour être reprise par la tâche des échéances tant qu'elle n'a pas abouti.
+ * Frais de dossier (R-SD-04) : les frais d'étude du dossier, un débit du portefeuille prépayé pour la
+ * totalité (le débit unique du dépôt pour un dossier d'un dépôt groupé), jamais remboursé (décision
+ * du 2026-11-25, confirmée le 2026-12-01). Les champs du remboursement et du forfait d'étude restent
+ * pour les données anciennes ; plus rien ne les écrit.
  */
 export interface CaseFeeState {
   amount: number;
+  /** Obsolète (forfait d'étude supprimé) : toujours 0. */
   studyFee: number;
   /** Débit demandé à wallet sans réponse connue (panne) : la tâche le rapproche avant toute suppression. */
   debitAttemptedAt: Date | null;
@@ -155,6 +163,8 @@ export interface RecoveryCaseRecord {
   createdBy: string;
   source: CaseSource;
   importId: string | null;
+  /** Dépôt groupé du dossier : signé et payé avec lui (null : dossier seul). */
+  filingId: string | null;
   /** Commune du débiteur principal (clé de geo) : tarification et filtres du back-office. */
   communeKey: string | null;
   preserveRelationship: boolean;
@@ -290,13 +300,18 @@ export interface CaseRepository {
   create(record: RecoveryCaseRecord, changes: CaseChanges): Promise<RecoveryCaseRecord | 'duplicate'>;
   /**
    * Enregistre l'état si la version n'a pas changé depuis la lecture (`stale` sinon). `content` :
-   * débiteurs, créances et démarches remplacés (brouillon modifié). `inbox` : événement reçu marqué
-   * traité dans la même transaction (`duplicate` s'il l'était déjà).
+   * débiteurs, créances et démarches remplacés (brouillon modifié). `claimEvidence` : pièces de chaque
+   * créance mises à jour, sans toucher au reste. `inbox` : événement reçu marqué traité dans la même
+   * transaction (`duplicate` s'il l'était déjà).
    */
   save(
     record: RecoveryCaseRecord,
     changes: CaseChanges,
-    options?: { content?: boolean; inbox?: { eventId: string; consumer: string } },
+    options?: {
+      content?: boolean;
+      claimEvidence?: boolean;
+      inbox?: { eventId: string; consumer: string };
+    },
   ): Promise<SaveOutcome>;
   /**
    * Supprime un dossier jamais payé (R-SD-04), avec ses parties, ses pièces et son journal, si sa
@@ -313,8 +328,6 @@ export interface CaseRepository {
   listUnpaidCreatedBefore(before: Date, limit: number): Promise<RecoveryCaseRecord[]>;
   /** Dossiers en attente d'un complément demandé avant cette date. */
   listInfoRequestedBefore(before: Date, limit: number): Promise<RecoveryCaseRecord[]>;
-  /** Dossiers refusés dont le remboursement ou le forfait d'étude reste à passer. */
-  listPendingFeeSettlements(limit: number): Promise<RecoveryCaseRecord[]>;
 }
 
 /** Ligne d'une liste de dossiers : de quoi présenter le résumé et l'échéance suivante. */
@@ -448,7 +461,68 @@ export interface CaseImportRecord {
   createdAt: Date;
   updatedAt: Date;
   version: number;
+  /** Dépôts groupés créés à la confirmation (ADR-060), dans l'ordre des lignes. */
+  filingIds: string[];
   lines: ImportLineRecord[];
+}
+
+/**
+ * Dépôt groupé (ADR-060, complément du 2026-12-01) : ses dossiers sont signés par un seul mandat
+ * groupé et payés par un seul débit. Le mandat et le débit du dépôt sont recopiés sur chacun de ses
+ * dossiers, qui gardent leur propre tarification figée.
+ */
+export interface CaseFilingRecord {
+  id: string;
+  /** « DG-000012 », attribué par la séquence à la création. */
+  number: string;
+  creditor: Holder;
+  createdBy: string;
+  source: 'form' | 'import';
+  importId: string | null;
+  idempotencyKey: string | null;
+  mandate: MandateState | null;
+  fee: {
+    /** Débit demandé à wallet sans réponse connue : rapproché avant toute suppression. */
+    debitAttemptedAt: Date | null;
+    paidAt: Date | null;
+    debitTransactionId: string | null;
+    /** Somme débitée (frais figés des dossiers). */
+    total: number;
+  };
+  createdAt: Date;
+  updatedAt: Date;
+  version: number;
+}
+
+/** Dépôt et ses dossiers (ordre de création). */
+export interface CaseFilingAggregate {
+  filing: CaseFilingRecord;
+  cases: RecoveryCaseRecord[];
+}
+
+export interface CaseFilingRepository {
+  find(id: string): Promise<CaseFilingAggregate | null>;
+  findByIdempotencyKey(creditor: Holder, key: string): Promise<CaseFilingAggregate | null>;
+  /**
+   * Nouveau dépôt et ses dossiers, dans une seule transaction (numéros DG et RC des séquences).
+   * `duplicate` : un dépôt existe déjà avec cet identifiant ou cette clé (envoi simultané).
+   */
+  create(
+    filing: CaseFilingRecord,
+    cases: readonly { record: RecoveryCaseRecord; changes: CaseChanges }[],
+  ): Promise<CaseFilingAggregate | 'duplicate'>;
+  /**
+   * Enregistre le dépôt et ceux de ses dossiers donnés, dans une seule transaction, si aucune version
+   * n'a changé depuis la lecture (`stale` sinon). `inbox` : événement reçu marqué traité dans la même
+   * transaction (`duplicate` s'il l'était déjà).
+   */
+  save(
+    filing: CaseFilingRecord,
+    cases: readonly { record: RecoveryCaseRecord; changes: CaseChanges }[],
+    options?: { inbox?: { eventId: string; consumer: string } },
+  ): Promise<SaveOutcome>;
+  /** Supprime un dépôt dont il ne reste aucun dossier (brouillons supprimés faute de paiement). */
+  deleteIfEmpty(id: string): Promise<boolean>;
 }
 
 export interface CaseImportRepository {
@@ -458,12 +532,14 @@ export interface CaseImportRepository {
   /** Lignes et compteurs, si la version n'a pas changé. */
   saveLines(record: CaseImportRecord): Promise<boolean>;
   /**
-   * Confirmation : brouillons créés (numéros RC de la séquence), lignes rattachées à leur dossier et
-   * import confirmé, dans une seule transaction, si la version n'a pas changé.
+   * Confirmation : dépôts groupés et brouillons créés (numéros DG et RC des séquences), lignes
+   * rattachées à leur dossier et import confirmé, dans une seule transaction, si la version n'a pas
+   * changé.
    */
   confirm(
     record: CaseImportRecord,
     cases: readonly { record: RecoveryCaseRecord; changes: CaseChanges }[],
+    filings: readonly CaseFilingRecord[],
   ): Promise<RecoveryCaseRecord[] | 'stale'>;
 }
 

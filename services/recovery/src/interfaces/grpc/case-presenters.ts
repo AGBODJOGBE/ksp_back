@@ -4,10 +4,12 @@ import { type CaseInputData } from '../../application/cases/case-input';
 import { debtorDisplayName } from '../../application/cases/case-rules';
 import { type CaseSummaryView, type CaseView } from '../../application/cases/case-views';
 import { type ImportView } from '../../application/cases/case-imports.use-cases';
+import { type FilingView } from '../../application/cases/filings.use-cases';
 import { type JournalView } from '../../application/cases/creditor-cases.use-cases';
 import {
   type CaseDocumentData,
   type CaseScore,
+  type ClaimData,
   type CreditorDashboardFigures,
   type EvidenceActor,
   type StageTransitionData,
@@ -81,6 +83,7 @@ export function caseInputOf(input: recoveryV1.CaseInput | undefined): CaseInputD
       amount: amountOf(`claims[${index}].amount`, claim.amount),
       dueDate: claim.dueDate,
       description: claim.description,
+      evidenceFileIds: claim.evidenceFileIds,
     })),
     interests: amountOf('interests', input.interests),
     alreadyPaid: amountOf('alreadyPaid', input.alreadyPaid),
@@ -106,7 +109,22 @@ export function importValuesOf(
   return values ? { ...values } : null;
 }
 
-export function presentDocument(document: CaseDocumentData, authorName = ''): recoveryV1.CaseDocument {
+/** Créances qu'un justificatif prouve (d'après les pièces citées par chaque créance). */
+export function documentClaimIds(
+  document: Pick<CaseDocumentData, 'kind' | 'fileId'>,
+  claims: readonly Pick<ClaimData, 'id' | 'evidenceFileIds'>[],
+): string[] {
+  const fileId = document.fileId;
+  if (document.kind !== 'evidence' || !fileId) return [];
+  return claims.filter((claim) => claim.evidenceFileIds.includes(fileId)).map((claim) => claim.id);
+}
+
+/** Pièce du dossier (`CaseDocument`) ; un justificatif cite les créances qu'il prouve (`claimIds`). */
+export function presentDocument(
+  document: CaseDocumentData,
+  authorName = '',
+  claimIds: readonly string[] = [],
+): recoveryV1.CaseDocument {
   return {
     id: document.id,
     kind: document.kind,
@@ -116,6 +134,7 @@ export function presentDocument(document: CaseDocumentData, authorName = ''): re
     addedBy: actorOf(document.addedBy, authorName),
     addedAt: iso(document.addedAt),
     visibleToDebtor: document.visibleToDebtor,
+    claimIds: [...claimIds],
     visibleToPartner: document.visibleToPartner,
   };
 }
@@ -135,7 +154,6 @@ function presentTransition(transition: StageTransitionData): recoveryV1.StageTra
 export function presentCase(view: CaseView): recoveryV1.RecoveryCase {
   const record = view.record;
   const fee = record.fee;
-  const refunded = fee.refundedAt ? fee.amount - (fee.studyFeeChargedAt ? fee.studyFee : 0) : 0;
   return {
     id: record.id,
     number: record.number,
@@ -170,6 +188,7 @@ export function presentCase(view: CaseView): recoveryV1.RecoveryCase {
       amount: money(claim.principal),
       dueDate: claim.dueDate,
       description: claim.description ?? '',
+      evidenceFileIds: [...claim.evidenceFileIds],
     })),
     priorEffort: {
       remindersCount: record.priorEffort.remindersCount,
@@ -202,13 +221,15 @@ export function presentCase(view: CaseView): recoveryV1.RecoveryCase {
           signedAt: iso(record.mandate.signedAt),
         }
       : undefined,
+    // Frais d'étude du dossier, jamais remboursés (décision du 2026-11-25) : `refundedAmount` (obsolète)
+    // vaut toujours 0 et le statut `refunded` n'est plus rendu.
     fee:
       fee.amount > 0 || fee.paidAt
         ? {
             amount: money(fee.amount),
-            status: fee.refundedAt ? 'refunded' : fee.paidAt ? 'paid' : 'unpaid',
+            status: fee.paidAt ? 'paid' : 'unpaid',
             paidAt: iso(fee.paidAt),
-            refundedAmount: money(refunded),
+            refundedAmount: money(0),
             walletTransactionId: fee.debitTransactionId ?? '',
           }
         : undefined,
@@ -224,7 +245,9 @@ export function presentCase(view: CaseView): recoveryV1.RecoveryCase {
     currentPlan: undefined,
     promises: [],
     collections: [],
-    documents: record.documents.map((document) => presentDocument(document)),
+    documents: record.documents.map((document) =>
+      presentDocument(document, '', documentClaimIds(document, record.claims)),
+    ),
     disputes: [],
     notices: [],
     feeQuotes: [],
@@ -243,6 +266,45 @@ export function presentCase(view: CaseView): recoveryV1.RecoveryCase {
     updatedAt: iso(record.updatedAt),
     rejectionReason: record.rejectionReason ?? '',
     settlements: [],
+    filingId: record.filingId ?? '',
+  };
+}
+
+/** Dépôt groupé (`CaseFiling`) : dossiers, frais de chacun et total, mandat, débit unique. */
+export function presentFiling(view: FilingView): recoveryV1.CaseFiling {
+  const filing = view.filing;
+  return {
+    id: filing.id,
+    number: filing.number,
+    source: filing.source,
+    status: view.status,
+    creditor: { type: filing.creditor.type, id: filing.creditor.id, displayName: view.creditorName },
+    cases: view.cases.map((item) => ({
+      caseId: item.record.id,
+      caseNumber: item.record.number,
+      status: item.record.status,
+      debtorName: item.record.debtors[0] ? debtorDisplayName(item.record.debtors[0]) : '',
+      amountDue: money(item.due),
+      caseFee: money(item.fee),
+      commissionSummary: item.commissionSummary,
+      possibleDuplicates: item.duplicates,
+    })),
+    feeTotal: money(view.feeTotal),
+    feesFrozen: view.feesFrozen,
+    feeNotice: view.feeNotice,
+    mandate: filing.mandate
+      ? {
+          documentId: filing.mandate.documentId,
+          signatureRequestId: filing.mandate.signatureRequestId ?? '',
+          status: filing.mandate.signedAt ? 'signed' : 'pending_signature',
+          signedAt: iso(filing.mandate.signedAt),
+        }
+      : undefined,
+    paidAt: iso(filing.fee.paidAt),
+    walletTransactionId: filing.fee.debitTransactionId ?? '',
+    importId: filing.importId ?? '',
+    createdAt: iso(filing.createdAt),
+    updatedAt: iso(filing.updatedAt),
   };
 }
 
@@ -303,6 +365,7 @@ export function presentImport(view: ImportView): recoveryV1.CaseImport {
       errors: line.errors.map((error) => ({ field: error.field, code: error.code })),
     })),
     caseIds: view.caseIds,
+    filingIds: view.filingIds,
     createdAt: iso(record.createdAt),
   };
 }

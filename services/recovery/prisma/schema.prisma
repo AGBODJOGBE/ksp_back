@@ -166,6 +166,10 @@ model RecoveryCase {
   closedById             String?    @map("closed_by_id") @db.Uuid
   certificateDocumentId  String?    @map("settlement_certificate_document_id") @db.Uuid
   closureCompletedAt     DateTime?  @map("closure_completed_at") @db.Timestamptz(3)
+  /// Dépôt groupé (0010) : dossier signé et payé avec son dépôt ; débit unique du dépôt recopié ici
+  /// (plusieurs dossiers pour un débit : hors de la colonne unique case_fee_debit_reference).
+  filingId               String?    @map("filing_id") @db.Uuid
+  filingDebitReference   String?    @map("filing_fee_debit_reference") @db.Uuid
 
   debtors          Debtor[]
   claims           Claim[]
@@ -191,6 +195,7 @@ model RecoveryCase {
   refunds          OverpaymentRefund[]
   statements       Statement[]
   feeQuotes        FeeQuote[]
+  filing           CaseFiling?         @relation(fields: [filingId], references: [id])
   provisionRefunds ProvisionRefund[]
 
   @@unique([creditorType, creditorId, idempotencyKey])
@@ -200,7 +205,44 @@ model RecoveryCase {
   @@index([prescriptionDate])
   @@index([status, createdAt])
   @@index([status, infoRequestedAt])
+  @@index([filingId])
   @@map("recovery_cases")
+}
+
+/// Dépôt groupé (DG-000012, ADR-060 complément du 2026-12-01) : dossiers saisis ensemble, un par
+/// débiteur et par dette, signés par un seul mandat groupé et payés par un seul débit du portefeuille
+/// prépayé (somme des frais d'étude de chaque dossier, jamais remboursés).
+model CaseFiling {
+  id                  String    @id @db.Uuid
+  /// Séquence du numéro lisible DG-000012.
+  sequence            Int       @unique @default(autoincrement())
+  number              String    @unique
+  creditorType        PartyType @map("creditor_type")
+  creditorId          String    @map("creditor_id") @db.Uuid
+  createdByUserId     String    @map("created_by_user_id") @db.Uuid
+  /// form (saisie groupée) ou import (confirmation d'un import tableur).
+  source              String
+  importId            String?   @map("import_id") @db.Uuid
+  idempotencyKey      String?   @map("idempotency_key")
+  /// Mandat groupé (document, modèle recovery_group_mandate) et sa demande de signature.
+  mandateDocumentId   String?   @map("mandate_document_id") @db.Uuid
+  mandateSignatureId  String?   @map("mandate_signature_id") @db.Uuid
+  mandateSignedAt     DateTime? @map("mandate_signed_at") @db.Timestamptz(3)
+  /// Débit unique des frais : somme débitée, demande sans réponse connue, paiement, transaction.
+  feeTotal            Int       @default(0) @map("fee_total")
+  feeDebitAttemptedAt DateTime? @map("fee_debit_attempted_at") @db.Timestamptz(3)
+  feePaidAt           DateTime? @map("fee_paid_at") @db.Timestamptz(3)
+  feeDebitReference   String?   @unique @map("fee_debit_reference") @db.Uuid
+  /// Verrou optimiste : chaque modification incrémente la version.
+  version             Int       @default(0)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  cases RecoveryCase[]
+
+  @@unique([creditorType, creditorId, idempotencyKey])
+  @@index([importId])
+  @@map("case_filings")
 }
 
 /// Débiteur, codébiteur ou caution (4.1, étape 2). Données personnelles chiffrées (ADR-063).
@@ -252,17 +294,19 @@ model DebtorContact {
 
 /// Créance (facture, prêt, chèque…) : référence et montants (4.1, étape 3).
 model Claim {
-  id          String   @id @db.Uuid
-  caseId      String   @map("case_id") @db.Uuid
-  reference   String
-  nature      String
-  principal   Int
-  interests   Int      @default(0)
-  dueDate     DateTime @map("due_date") @db.Date
-  description String?
+  id              String   @id @db.Uuid
+  caseId          String   @map("case_id") @db.Uuid
+  reference       String
+  nature          String
+  principal       Int
+  interests       Int      @default(0)
+  dueDate         DateTime @map("due_date") @db.Date
+  description     String?
   /// Paiements partiels déjà reçus avant la soumission.
-  paidBefore  Int      @default(0) @map("paid_before")
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  paidBefore      Int      @default(0) @map("paid_before")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Pièces du dossier (fichiers) qui prouvent la créance ; une pièce peut servir à plusieurs créances.
+  evidenceFileIds String[] @default([]) @map("evidence_file_ids") @db.Uuid
 
   case RecoveryCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
 

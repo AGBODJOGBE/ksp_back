@@ -34,11 +34,20 @@ export interface DebtorInputData {
   communeKey: string;
 }
 
+export interface ClaimInputData {
+  reference: string;
+  amount: number | null;
+  dueDate: string;
+  description: string;
+  /** Pièces qui prouvent la créance (fichiers) ; absent ou vide : aucune citée. */
+  evidenceFileIds?: readonly string[];
+}
+
 export interface CaseInputData {
   kind: string;
   nature: string;
   debtors: readonly DebtorInputData[];
-  claims: readonly { reference: string; amount: number | null; dueDate: string; description: string }[];
+  claims: readonly ClaimInputData[];
   interests: number | null;
   alreadyPaid: number | null;
   priorEffort: {
@@ -67,6 +76,8 @@ export interface CaseContent {
     principal: number;
     dueDate: LocalDay;
     description: string | null;
+    /** Pièces qui prouvent la créance (fichiers du dossier). */
+    evidenceFileIds: string[];
   }[];
   interests: number;
   alreadyPaid: number;
@@ -208,12 +219,82 @@ export function scaleFrom(field: string, scale: PlanScale): PlanScale {
   return { ...scale };
 }
 
+export interface ContentOptions {
+  /**
+   * Chaque créance doit citer ses pièces (dépôt groupé). Sinon (formulaire d'un seul dossier), une
+   * saisie dont aucune créance ne cite de pièce reste acceptée : chaque pièce vaut alors pour toutes
+   * les créances du dossier.
+   */
+  requireClaimEvidence?: boolean;
+}
+
 /**
- * Contrôle d'une saisie du formulaire : au moins un justificatif (un brouillon issu d'un import reçoit
- * ses pièces plus tard, exigées avant le mandat). Les loyers suivent la procédure locative du lot G :
- * refusés ici tant qu'aucun dossier de loyers ne peut être accepté.
+ * Pièces de la saisie et créances qu'elles prouvent (ADR-060, dépôt groupé) : chaque créance a au
+ * moins une pièce et chaque pièce listée sert au moins une créance ; une pièce citée par une créance
+ * sans être listée est ajoutée au dossier. Saisie sans aucun rattachement (formulaire d'un seul
+ * dossier, compatibilité) : chaque pièce vaut pour toutes les créances.
  */
-export function caseContentFrom(input: CaseInputData, today: LocalDay): CaseContent {
+function evidenceOf(
+  input: CaseInputData,
+  options: ContentOptions,
+): { evidenceFileIds: string[]; claimEvidence: string[][] } {
+  if (input.evidenceFileIds.length > MAX_EVIDENCE) {
+    throw RecoveryErrors.invalid('evidenceFileIds', `${MAX_EVIDENCE} pièces au plus.`);
+  }
+  const listed = [
+    ...new Set(input.evidenceFileIds.map((id, index) => uuid(`evidenceFileIds[${index}]`, id))),
+  ];
+  const cited = input.claims.map((claim, index) => {
+    const ids = claim.evidenceFileIds ?? [];
+    if (ids.length > MAX_EVIDENCE) {
+      throw RecoveryErrors.invalid(`claims[${index}].evidenceFileIds`, `${MAX_EVIDENCE} pièces au plus.`);
+    }
+    return [...new Set(ids.map((id, j) => uuid(`claims[${index}].evidenceFileIds[${j}]`, id)))];
+  });
+  const linked = cited.some((ids) => ids.length > 0);
+  if (linked || options.requireClaimEvidence) {
+    cited.forEach((ids, index) => {
+      if (ids.length === 0) {
+        throw RecoveryErrors.invalid(
+          `claims[${index}].evidenceFileIds`,
+          'Chaque créance doit être prouvée par au moins une pièce.',
+        );
+      }
+    });
+    const used = new Set(cited.flat());
+    listed.forEach((id, index) => {
+      if (!used.has(id)) {
+        throw RecoveryErrors.invalid(
+          `evidenceFileIds[${index}]`,
+          'Pièce rattachée à aucune créance : citez-la dans les créances qu’elle prouve.',
+        );
+      }
+    });
+  }
+  const evidenceFileIds = [...new Set([...listed, ...cited.flat()])];
+  if (evidenceFileIds.length > MAX_EVIDENCE) {
+    throw RecoveryErrors.invalid('evidenceFileIds', `${MAX_EVIDENCE} pièces au plus.`);
+  }
+  if (evidenceFileIds.length === 0) {
+    throw RecoveryErrors.invalid('evidenceFileIds', 'Au moins une pièce prouvant la créance.');
+  }
+  return {
+    evidenceFileIds,
+    claimEvidence: linked ? cited : cited.map(() => [...evidenceFileIds]),
+  };
+}
+
+/**
+ * Contrôle d'une saisie du formulaire : au moins un justificatif, chaque créance prouvée par une
+ * pièce (`evidenceOf`) ; un brouillon issu d'un import reçoit ses pièces plus tard, exigées avant le
+ * mandat. Les loyers suivent la procédure locative du lot G : refusés ici tant qu'aucun dossier de
+ * loyers ne peut être accepté.
+ */
+export function caseContentFrom(
+  input: CaseInputData,
+  today: LocalDay,
+  options: ContentOptions = {},
+): CaseContent {
   if (input.kind === 'rent') {
     throw RecoveryErrors.invalid(
       'kind',
@@ -238,7 +319,7 @@ export function caseContentFrom(input: CaseInputData, today: LocalDay): CaseCont
     throw RecoveryErrors.invalid('claims', `De 1 à ${MAX_CLAIMS} créances.`);
   }
   const references = new Set<string>();
-  const claims = input.claims.map((claim, index) => {
+  const parsedClaims = input.claims.map((claim, index) => {
     const at = `claims[${index}]`;
     const reference = requiredText(`${at}.reference`, claim.reference, 60, 'Référence obligatoire.');
     const key = reference.toLowerCase();
@@ -254,7 +335,7 @@ export function caseContentFrom(input: CaseInputData, today: LocalDay): CaseCont
   });
   const interests = amount('interests', input.interests, 0);
   const alreadyPaid = amount('alreadyPaid', input.alreadyPaid, 0);
-  const principal = claims.reduce((sum, claim) => sum + claim.principal, 0);
+  const principal = parsedClaims.reduce((sum, claim) => sum + claim.principal, 0);
   unwrap(openingAmounts(principal, interests, alreadyPaid));
   const effort = input.priorEffort;
   if (!effort)
@@ -275,15 +356,8 @@ export function caseContentFrom(input: CaseInputData, today: LocalDay): CaseCont
       );
     }
   }
-  if (input.evidenceFileIds.length > MAX_EVIDENCE) {
-    throw RecoveryErrors.invalid('evidenceFileIds', `${MAX_EVIDENCE} pièces au plus.`);
-  }
-  const evidenceFileIds = [
-    ...new Set(input.evidenceFileIds.map((id, index) => uuid(`evidenceFileIds[${index}]`, id))),
-  ];
-  if (evidenceFileIds.length === 0) {
-    throw RecoveryErrors.invalid('evidenceFileIds', 'Au moins une pièce prouvant la créance.');
-  }
+  const { evidenceFileIds, claimEvidence } = evidenceOf(input, options);
+  const claims = parsedClaims.map((claim, index) => ({ ...claim, evidenceFileIds: claimEvidence[index]! }));
   return {
     kind: input.kind,
     nature,
@@ -363,6 +437,7 @@ export function withContent(
     dueDate: claim.dueDate,
     description: claim.description,
     paidBefore: paidBefore.get(claim.reference) ?? 0,
+    evidenceFileIds: [...claim.evidenceFileIds],
   }));
   return {
     ...record,

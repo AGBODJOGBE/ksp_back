@@ -43,7 +43,7 @@ describe('mise en forme', () => {
 });
 
 describe('modèles', () => {
-  it('catalogue : neuf modèles en version 1, préfixes uniques, dernière version par défaut', () => {
+  it('catalogue : dix modèles, un préfixe par modèle, dernière version par défaut', () => {
     expect(templateCatalog().map((t) => `${t.code}@${t.version}`)).toEqual([
       'recovery_mandate@1',
       'recovery_formal_notice@1',
@@ -53,15 +53,22 @@ describe('modèles', () => {
       'recovery_evidence_log@1',
       'recovery_statement@1',
       'recovery_receipt@1',
+      'recovery_mandate@2',
+      'recovery_group_mandate@1',
       'generic@1',
     ]);
-    const prefixes = templateCatalog().map((t) => t.numberPrefix);
-    expect(new Set(prefixes).size).toBe(prefixes.length);
+    // Les versions d'un modèle gardent son préfixe ; deux modèles n'en partagent jamais.
+    const prefixOf = new Map<string, string>();
+    for (const t of templateCatalog()) {
+      expect(prefixOf.get(t.code) ?? t.numberPrefix).toBe(t.numberPrefix);
+      prefixOf.set(t.code, t.numberPrefix);
+    }
+    expect(new Set(prefixOf.values()).size).toBe(prefixOf.size);
     for (const t of templateCatalog().filter((item) => item.code.startsWith('recovery_'))) {
       expect(t.services).toEqual(['recovery']);
     }
-    expect(findTemplate('recovery_mandate', 0)?.info.version).toBe(1);
-    expect(findTemplate('recovery_mandate', 2)).toBeNull();
+    expect(findTemplate('recovery_mandate', 0)?.info.version).toBe(2);
+    expect(findTemplate('recovery_mandate', 3)).toBeNull();
     expect(findTemplate('inconnu', 0)).toBeNull();
     const mandate = findTemplate('recovery_mandate', 1)!.info;
     expect(canProduce(mandate, 'recovery')).toBe(true);
@@ -115,6 +122,96 @@ describe('modèles', () => {
       ok: false,
       fields: ['debtor.phoneE164'],
     });
+  });
+
+  it('mandat v2 : mêmes variables, frais d’étude du dossier non remboursables', () => {
+    const v1 = findTemplate('recovery_mandate', 1)!;
+    const v2 = findTemplate('recovery_mandate', 2)!;
+    const variables = {
+      caseReference: 'RC-000042',
+      creditor: { name: 'Awa Dossou', kind: 'individual', address: 'Cotonou' },
+      debtor: { name: 'Koffi Mensah' },
+      claim: { principal: 150000, cause: 'Prêt non remboursé', evidenceCount: 2 },
+      fees: { successFeePercent: 10, fixedFee: 10000 },
+      durationMonths: 12,
+    };
+    const prepared = v2.prepare(variables);
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    expect(prepared.document.template.numberPrefix).toBe('MAN');
+    const text = JSON.stringify(prepared.document.build(context));
+    expect(text).toContain(`Frais d’étude du dossier : ${formatAmount(10000)}`);
+    expect(text).toContain('non remboursables');
+    expect(text).toContain('classé faute de complément');
+    // La version 1 reste lisible telle qu'elle a été produite.
+    const old = v1.prepare(variables);
+    expect(old.ok && JSON.stringify(old.document.build(context))).toContain(
+      `Frais de dossier : ${formatAmount(10000)}`,
+    );
+  });
+
+  it('mandat groupé : dossiers en tableau, total des frais d’étude, un seul signataire', () => {
+    const entry = findTemplate('recovery_group_mandate', 0)!;
+    expect(entry.info).toMatchObject({
+      version: 1,
+      numberPrefix: 'MAG',
+      signature: 'required',
+      services: ['recovery'],
+    });
+    const item = (reference: string, principal: number, fixedFee: number) => ({
+      caseReference: reference,
+      debtor: { name: `Débiteur ${reference}`, phoneE164: '+22997000045' },
+      claim: {
+        principal,
+        cause: 'Facture impayée — références : F-1',
+        dueDate: '2026-09-30',
+        evidenceCount: 1,
+      },
+      fees: { successFeePercent: 10, fixedFee },
+    });
+    const valid = {
+      filingReference: 'DG-000012',
+      creditor: { name: 'SARL Bénin Négoce', kind: 'company', address: 'Cotonou' },
+      cases: [
+        item('RC-000001', 750000, 25000),
+        item('RC-000002', 200000, 10000),
+        item('RC-000003', 2500000, 50000),
+      ],
+      durationMonths: 12,
+    };
+    const prepared = entry.prepare(valid);
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    expect(prepared.document.title).toBe('Mandat de recouvrement groupé');
+    const blocks = prepared.document.build({ ...context, number: 'MAG-2026-000001' });
+    const table = blocks.find((block) => block.kind === 'table');
+    expect(table).toMatchObject({
+      rows: [
+        ['RC-000001', 'Débiteur RC-000001', formatAmount(750000), formatPercent(10), formatAmount(25000)],
+        ['RC-000002', 'Débiteur RC-000002', formatAmount(200000), formatPercent(10), formatAmount(10000)],
+        ['RC-000003', 'Débiteur RC-000003', formatAmount(2500000), formatPercent(10), formatAmount(50000)],
+      ],
+      totalRow: ['Total', '', formatAmount(3450000), '', formatAmount(85000)],
+    });
+    const text = JSON.stringify(blocks);
+    expect(text).toContain('dépôt DG-000012');
+    expect(text).toContain(`Frais d’étude des dossiers : ${formatAmount(85000)}`);
+    expect(text).toContain('non remboursables');
+    expect(text).toContain('en une seule fois pour l’ensemble des dossiers');
+    expect(blocks.filter((block) => block.kind === 'signatures')).toHaveLength(1);
+
+    const invalid = entry.prepare({
+      ...valid,
+      cases: [item('RC-000001', 1000, 0), item('RC-000001', 1000, 0)],
+    });
+    expect(invalid).toEqual({ ok: false, fields: ['cases.1.caseReference'] });
+    expect(entry.prepare({ ...valid, cases: [] })).toEqual({ ok: false, fields: ['cases'] });
+    expect(
+      entry.prepare({
+        ...valid,
+        cases: Array.from({ length: 51 }, (_, i) => item(`RC-${100000 + i}`, 1000, 0)),
+      }),
+    ).toEqual({ ok: false, fields: ['cases'] });
   });
 
   it('protocole : somme des échéances égale au total, dates croissantes', () => {

@@ -1,20 +1,33 @@
 import { AppError } from '@ksp/platform';
 import { changeStatus } from '../../domain/case';
+import { filingFeeTotal } from '../../domain/filing';
 import { type Clock, type FullSettings, type IdGenerator, type WalletGateway } from '../ports';
 import { formatXof, unwrap } from '../shared/errors';
 import { CaseErrors } from './case-errors';
-import { amountDue, computeScore, evidenceEntry, SYSTEM } from './case-rules';
+import { amountDue, computeScore, evidenceEntry } from './case-rules';
 import { persist } from './case-writes';
-import { type CaseRepository, type EvidenceActor, noChanges, type RecoveryCaseRecord } from './ports';
+import {
+  type CaseChanges,
+  type CaseFilingAggregate,
+  type CaseFilingRepository,
+  type CaseRepository,
+  type EvidenceActor,
+  noChanges,
+  type RecoveryCaseRecord,
+} from './ports';
 
 /**
- * Argent des frais de dossier (R-SD-04, ADR-060, décision du responsable sur le débit unique) :
- * - paiement : un seul débit du portefeuille prépayé du créancier, pour la totalité des frais (objet
- *   `recovery_case_fee`, libellé « Frais de dossier RC-000123 » : billing en tire le reçu) ;
- * - dossier refusé ou classé faute de complément : ce débit est remboursé en entier, puis le forfait
- *   d'étude est débité à part (objet `recovery_study_fee`).
- * Chaque appel à wallet a sa clé, propre au dossier : il se rejoue sans doublon, et la tâche des
- * échéances reprend une étape qui n'a pas abouti. Aucune donnée personnelle dans les libellés.
+ * Argent des frais de dossier (R-SD-04, ADR-060 ; décision du 2026-11-25, confirmée le 2026-12-01) :
+ * les frais de dossier sont les frais d'étude du dossier, payés par un seul débit du portefeuille
+ * prépayé du créancier et jamais remboursés, que le dossier soit accepté, refusé à l'examen, classé
+ * faute de complément ou irrecouvrable. Il n'y a plus de forfait d'étude distinct.
+ * - dossier seul : un débit (objet `recovery_case_fee` = le dossier, libellé « Frais de dossier
+ *   RC-000123 ») ;
+ * - dépôt groupé : un seul débit pour la somme des frais de ses dossiers (objet `recovery_case_fee`
+ *   = le dépôt, libellé « Frais de dossier — dépôt DG-000012 (3 dossiers) »).
+ * billing en tire le reçu (un débit, un reçu). Chaque appel à wallet a sa clé, propre au dossier ou au
+ * dépôt : il se rejoue sans doublon, et la tâche des échéances rapproche un débit resté sans réponse.
+ * Aucune donnée personnelle dans les libellés.
  */
 export interface FeeDeps {
   cases: CaseRepository;
@@ -23,8 +36,12 @@ export interface FeeDeps {
   ids: IdGenerator;
 }
 
+export interface FilingFeeDeps extends FeeDeps {
+  filings: CaseFilingRepository;
+}
+
 export const caseFeeKey = (caseId: string) => `recovery:case-fee:${caseId}`;
-export const studyFeeKey = (caseId: string) => `recovery:study-fee:${caseId}`;
+export const filingFeeKey = (filingId: string) => `recovery:filing-fee:${filingId}`;
 
 /** Refus métier de wallet (solde, clé…), par opposition à une panne : la demande n'a rien débité. */
 export function isRefusal(error: unknown): error is AppError {
@@ -36,6 +53,63 @@ export function translateRefusal(error: AppError): AppError {
   if (error.code !== 'WALLET_INSUFFICIENT_FUNDS') return error;
   const details = error.details as { missing?: { amount?: number }; balance?: { amount?: number } };
   return CaseErrors.insufficientFunds(Number(details.missing?.amount ?? 0), details.balance?.amount ?? null);
+}
+
+/**
+ * Dossier envoyé en examen après le paiement de ses frais : statut, date d'envoi, score (R-SD-07),
+ * journal (`fee.paid`, `case.submitted`) et `recovery.case.submitted`. `paidBy` décrit le débit au
+ * journal (débit propre, ou débit unique du dépôt).
+ */
+function submitted(
+  deps: Pick<FeeDeps, 'ids'>,
+  record: RecoveryCaseRecord,
+  settings: FullSettings,
+  actor: EvidenceActor,
+  now: Date,
+  payment: { transactionId: string | null; paidBy: string },
+): { record: RecoveryCaseRecord; changes: CaseChanges } {
+  const state = unwrap(changeStatus(record, 'under_review'));
+  const paid: RecoveryCaseRecord = {
+    ...record,
+    status: state.status,
+    submittedAt: now,
+    lastActionAt: now,
+    updatedAt: now,
+    fee: {
+      ...record.fee,
+      paidAt: now,
+      debitTransactionId: payment.transactionId,
+      debitAttemptedAt: null,
+    },
+  };
+  const next = { ...paid, score: computeScore(paid, settings, now) };
+  const changes = noChanges();
+  changes.evidence.push(
+    evidenceEntry(deps.ids, next, now, actor, {
+      action: 'fee.paid',
+      kind: 'payment',
+      summary: `Frais d’étude du dossier payés ${payment.paidBy} : ${formatXof(next.fee.amount)} (non remboursables)`,
+      amount: next.fee.amount,
+    }),
+    evidenceEntry(deps.ids, next, now, actor, {
+      action: 'case.submitted',
+      kind: 'status_changed',
+      summary: 'Dossier envoyé à KSP pour l’examen de recevabilité',
+    }),
+  );
+  changes.events.push({
+    type: 'recovery.case.submitted',
+    payload: {
+      caseId: next.id,
+      caseNumber: next.number,
+      creditor: next.creditor,
+      kind: next.kind,
+      amountDue: { amount: amountDue(next), currency: 'XOF' },
+      source: next.source,
+      submittedAt: now.toISOString(),
+    },
+  });
+  return { record: next, changes };
 }
 
 /**
@@ -85,39 +159,9 @@ export async function payCaseFee(
       throw translateRefusal(error);
     }
   }
-  const submitted = unwrap(changeStatus(current, 'under_review'));
-  const paid: RecoveryCaseRecord = {
-    ...current,
-    status: submitted.status,
-    submittedAt: now,
-    fee: { ...current.fee, paidAt: now, debitTransactionId: transactionId, debitAttemptedAt: null },
-  };
-  const next = { ...paid, score: computeScore(paid, settings, now) };
-  const changes = noChanges();
-  changes.evidence.push(
-    evidenceEntry(deps.ids, next, now, actor, {
-      action: 'fee.paid',
-      kind: 'payment',
-      summary: `Frais de dossier payés par le portefeuille : ${formatXof(next.fee.amount)}`,
-      amount: next.fee.amount,
-    }),
-    evidenceEntry(deps.ids, next, now, actor, {
-      action: 'case.submitted',
-      kind: 'status_changed',
-      summary: 'Dossier envoyé à KSP pour l’examen de recevabilité',
-    }),
-  );
-  changes.events.push({
-    type: 'recovery.case.submitted',
-    payload: {
-      caseId: next.id,
-      caseNumber: next.number,
-      creditor: next.creditor,
-      kind: next.kind,
-      amountDue: { amount: amountDue(next), currency: 'XOF' },
-      source: next.source,
-      submittedAt: now.toISOString(),
-    },
+  const { record: next, changes } = submitted(deps, current, settings, actor, now, {
+    transactionId,
+    paidBy: 'par le portefeuille',
   });
   const outcome = await deps.cases.save(next, changes);
   if (outcome === 'saved') return { ...next, version: current.version + 1 };
@@ -133,88 +177,77 @@ export async function payCaseFee(
   throw CaseErrors.concurrentUpdate(current.status);
 }
 
-/** Motif du remboursement (relevé du portefeuille), sans donnée personnelle. */
-function refundReason(record: RecoveryCaseRecord): string {
-  return record.rejectionReason === 'incomplete'
-    ? `Dossier ${record.number} classé faute de complément`
-    : `Dossier ${record.number} refusé`;
-}
-
-const refundDue = (record: RecoveryCaseRecord) =>
-  record.fee.debitTransactionId !== null && record.fee.refundedAt === null;
-const studyFeeDue = (record: RecoveryCaseRecord) =>
-  record.fee.refundedAt !== null && record.fee.studyFee > 0 && record.fee.studyFeeChargedAt === null;
-
-/** Remboursement ou forfait d'étude encore à passer sur un dossier refusé. */
-export function feeSettlementPending(record: RecoveryCaseRecord): boolean {
-  return record.status === 'rejected' && (refundDue(record) || studyFeeDue(record));
+/** Libellé du débit unique d'un dépôt : numéro du dépôt et nombre de dossiers, rien d'autre. */
+export function filingFeeLabel(number: string, cases: number): string {
+  return `Frais de dossier — dépôt ${number} (${cases} dossier${cases > 1 ? 's' : ''})`;
 }
 
 /**
- * Règlement des frais d'un dossier refusé (4.4) : remboursement du débit entier, puis débit du forfait
- * d'étude ; chaque étape est enregistrée (journal de preuve) dès qu'elle aboutit. Une étape en échec
- * (wallet indisponible, solde insuffisant pour le forfait) reste à faire : la tâche des échéances la
- * reprend avec la même clé. Rend le dossier à jour et l'erreur éventuelle, sans la lever.
+ * Paiement des frais d'un dépôt groupé dont le mandat est signé : un seul débit du portefeuille
+ * prépayé pour la somme des frais figés de ses dossiers, puis chaque dossier part en examen, dans une
+ * seule écriture (dépôt et dossiers). Comme pour un dossier seul, la demande de débit est marquée sur
+ * le dépôt avant l'appel (rapprochée par la tâche des échéances), un refus de wallet lève la marque
+ * (solde insuffisant : RECOVERY_INSUFFICIENT_FUNDS avec le montant manquant), et un débit dont
+ * l'écriture échoue est rendu aussitôt.
  */
-export async function settleRejectedFee(
-  deps: FeeDeps,
-  record: RecoveryCaseRecord,
-): Promise<{ record: RecoveryCaseRecord; error: unknown }> {
-  let current = record;
-  try {
-    if (refundDue(current)) {
-      const refund = await deps.wallet.refund({
-        debitTransactionId: current.fee.debitTransactionId!,
-        reason: refundReason(current),
-      });
-      const now = deps.clock.now();
-      const changes = noChanges();
-      changes.evidence.push(
-        evidenceEntry(deps.ids, current, now, SYSTEM, {
-          action: 'fee.refunded',
-          kind: 'payment',
-          summary: `Frais de dossier remboursés au portefeuille : ${formatXof(current.fee.amount)}`,
-          amount: current.fee.amount,
-        }),
-      );
-      current = await persist(
-        deps.cases,
-        { ...current, fee: { ...current.fee, refundTransactionId: refund.transactionId, refundedAt: now } },
-        changes,
-        { now },
-      );
+export async function payFilingFee(
+  deps: FilingFeeDeps,
+  aggregate: CaseFilingAggregate,
+  settings: FullSettings,
+  actor: EvidenceActor,
+): Promise<CaseFilingAggregate> {
+  const now = deps.clock.now();
+  let { filing } = aggregate;
+  const { cases } = aggregate;
+  const total = filingFeeTotal(cases.map((item) => item.fee.amount));
+  let transactionId: string | null = null;
+  if (total > 0) {
+    if (filing.fee.debitAttemptedAt === null) {
+      const marked = { ...filing, fee: { ...filing.fee, debitAttemptedAt: now }, updatedAt: now };
+      if ((await deps.filings.save(marked, [])) !== 'saved')
+        throw CaseErrors.concurrentUpdate('awaiting_fee');
+      filing = { ...marked, version: filing.version + 1 };
     }
-    if (studyFeeDue(current)) {
+    try {
       const debit = await deps.wallet.debit({
-        holder: current.creditor,
-        amount: current.fee.studyFee,
-        objectType: 'recovery_study_fee',
-        objectId: current.id,
-        idempotencyKey: studyFeeKey(current.id),
-        description: `Forfait d'étude du dossier ${current.number}`,
+        holder: filing.creditor,
+        amount: total,
+        objectType: 'recovery_case_fee',
+        objectId: filing.id,
+        idempotencyKey: filingFeeKey(filing.id),
+        description: filingFeeLabel(filing.number, cases.length),
       });
-      const now = deps.clock.now();
-      const changes = noChanges();
-      changes.evidence.push(
-        evidenceEntry(deps.ids, current, now, SYSTEM, {
-          action: 'fee.study_fee_charged',
-          kind: 'payment',
-          summary: `Forfait d’étude retenu : ${formatXof(current.fee.studyFee)}`,
-          amount: current.fee.studyFee,
-        }),
-      );
-      current = await persist(
-        deps.cases,
-        {
-          ...current,
-          fee: { ...current.fee, studyFeeTransactionId: debit.transactionId, studyFeeChargedAt: now },
-        },
-        changes,
-        { now },
-      );
+      transactionId = debit.transactionId;
+    } catch (error) {
+      if (!isRefusal(error)) throw error;
+      const cleared = { ...filing, fee: { ...filing.fee, debitAttemptedAt: null }, updatedAt: now };
+      await deps.filings.save(cleared, []);
+      throw translateRefusal(error);
     }
-    return { record: current, error: null };
-  } catch (error) {
-    return { record: current, error };
   }
+  const paidBy = `par le débit unique du dépôt ${filing.number} (${formatXof(total)} pour ${cases.length} dossier(s))`;
+  const writes = cases.map((record) =>
+    submitted(deps, record, settings, actor, now, { transactionId, paidBy }),
+  );
+  const paidFiling = {
+    ...filing,
+    fee: { debitAttemptedAt: null, paidAt: now, debitTransactionId: transactionId, total },
+    updatedAt: now,
+  };
+  const outcome = await deps.filings.save(paidFiling, writes);
+  if (outcome === 'saved') {
+    return {
+      filing: { ...paidFiling, version: filing.version + 1 },
+      cases: writes.map((write) => ({ ...write.record, version: write.record.version + 1 })),
+    };
+  }
+  const latest = await deps.filings.find(filing.id);
+  if (latest?.filing.fee.paidAt) return latest;
+  if (transactionId) {
+    await deps.wallet.refund({
+      debitTransactionId: transactionId,
+      reason: `Dépôt ${filing.number} modifié`,
+    });
+  }
+  throw CaseErrors.concurrentUpdate('awaiting_fee');
 }

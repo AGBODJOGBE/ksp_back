@@ -15,8 +15,10 @@ Règle d'or n° 2 : un service = un domaine métier ; `@ksp/platform` ne contien
 ## Décision
 
 1. **Les règles du recouvrement vivent dans `recovery`**, pour ses seuls objets : `case_fee` (frais
-   de dossier), `recovery_commission` (commission sur les sommes recouvrées), `study_fee` (forfait
-   d'étude retenu sur un dossier irrecevable). `rental` aura ses propres règles et ses plafonds légaux
+   de dossier, qui sont les frais d'étude du dossier, jamais remboursés), `recovery_commission`
+   (commission sur les sommes recouvrées). `study_fee` (forfait d'étude retenu sur un dossier
+   irrecevable) est **obsolète** depuis la décision du 2026-11-25, confirmée le 2026-12-01 (voir la
+   décision 9 ci-dessous). `rental` aura ses propres règles et ses plafonds légaux
    (gestion ≤ 10 % du loyer mensuel, mise en relation ≤ 50 % d'un mois de loyer, frais de visite) ;
    les **abonnements** relèvent de `billing`. Pas de service commun de tarification.
 2. **Modes** : `fixed` (montant), `percentage` (taux), `tiered` (par tranches : pour la commission,
@@ -37,8 +39,8 @@ Règle d'or n° 2 : un service = un domaine métier ; `@ksp/platform` ne contien
      instant.
    - **Bornes** : le **maximum** s'applique à chaque encaissement ; le **minimum** s'applique **au
      cumul du dossier** (commission minimale par dossier, complétée sur les encaissements suivants,
-     jamais exigée de chaque versement d'un échéancier). Pour les frais de dossier et le forfait
-     d'étude, montants uniques, les bornes s'appliquent au montant calculé.
+     jamais exigée de chaque versement d'un échéancier). Pour les frais de dossier, montant unique, les
+     bornes s'appliquent au montant calculé.
 4. **Cible** : offre (`b2b`, `b2c`, `rent` ou `any`), commune (clé de `geo`, facultative), créancier
    précis (tarif négocié, facultatif). **Une seule règle publiée par objet et par cible sur une même
    période** (`RECOVERY_PRICING_RULE_CONFLICT`). Résolution : client précis, puis offre et commune,
@@ -59,6 +61,17 @@ Règle d'or n° 2 : un service = un domaine métier ; `@ksp/platform` ne contien
    aussi par `finance_officer` ; double authentification de la session (12 heures) pour créer ou
    modifier un brouillon, de moins de 10 minutes pour publier, valider ou archiver ; chaque opération
    écrite au journal d'audit.
+9. **Forfait d’étude supprimé** (décision du responsable du 2026-11-25, confirmée le 2026-12-01 ;
+   ADR-060, décision 20) : les frais de dossier (`case_fee`) sont les frais d'étude du dossier, payés
+   à l'envoi et jamais remboursés, que le dossier soit accepté, refusé, classé faute de complément ou
+   irrecouvrable. L'objet `study_fee` reste dans le contrat (valeur d'énumération déjà publiée) mais
+   est obsolète : création et modification refusées (`RECOVERY_VALIDATION_FAILED`, champ `object`),
+   publication et validation refusées (`RECOVERY_PRICING_RULE_INVALID`), simulation refusée ; les
+   règles déjà enregistrées restent lisibles et ne sont plus jamais appliquées. Le mandat ne fige plus
+   de règle de forfait d'étude. L'estimation (`EstimateCaseFees.case_fee_notice`) et le mandat
+   (`recovery_mandate` v2) disent « frais d'étude du dossier, non remboursables ». Pour un dépôt
+   groupé (ADR-060, décision 21), chaque dossier garde sa propre règle de frais figée et le total
+   est leur somme.
 
 ## Alternatives écartées
 
