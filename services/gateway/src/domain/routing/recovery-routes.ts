@@ -6,8 +6,13 @@ const DEBTOR = 'ksp.recovery.v1.RecoveryDebtorService';
 const PARTNER = 'ksp.recovery.v1.RecoveryPartnerService';
 const ADMIN = 'ksp.recovery.v1.RecoveryAdminService';
 
-/** Huissiers et avocats partenaires (ADR-060, décision 13) : leurs seules assignations. */
-const PARTNERS = ['recovery_bailiff', 'recovery_lawyer'] as const;
+/**
+ * Huissiers et avocats partenaires (ADR-060, décision 13 ; ADR-057) : permission de terrain portée
+ * par le jeton de leur session des sites (perms), cochée pour les rôles recovery_bailiff et
+ * recovery_lawyer par le catalogue de recovery. identity n'écrit pas ces rôles dans le jeton : une
+ * liste de rôles refuserait tout partenaire. Leurs seules assignations, revérifiées par recovery.
+ */
+const PARTNER_PERMISSION = 'recovery.assignment.perform';
 /** Lecture du back-office : équipe du recouvrement et finance. */
 const CASE_READERS = [
   'recovery_agent',
@@ -137,6 +142,15 @@ export const RECOVERY_ROUTES = [
     method: 'GET',
     path: '/api/v1/recovery/cases/{id}/journal',
     grpc: `${CREDITOR}/ListMyCaseJournal`,
+    access: { level: 'authenticated' },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+  },
+  {
+    operationId: 'recoveryGetMyCaseDocumentUrl',
+    method: 'GET',
+    path: '/api/v1/recovery/cases/{id}/documents/{document}/download-url',
+    grpc: `${CREDITOR}/GetMyCaseDocumentUrl`,
     access: { level: 'authenticated' },
     rateLimit: 'authenticated',
     requiresKnownClient: false,
@@ -396,7 +410,7 @@ export const RECOVERY_ROUTES = [
     method: 'GET',
     path: '/api/v1/recovery/partner/assignments',
     grpc: `${PARTNER}/ListMyAssignments`,
-    access: { level: 'authenticated', anyRole: PARTNERS },
+    access: { level: 'authenticated', permission: PARTNER_PERMISSION },
     rateLimit: 'authenticated',
     requiresKnownClient: false,
   },
@@ -405,7 +419,7 @@ export const RECOVERY_ROUTES = [
     method: 'GET',
     path: '/api/v1/recovery/partner/assignments/{id}',
     grpc: `${PARTNER}/GetMyAssignment`,
-    access: { level: 'authenticated', anyRole: PARTNERS },
+    access: { level: 'authenticated', permission: PARTNER_PERMISSION },
     rateLimit: 'authenticated',
     requiresKnownClient: false,
   },
@@ -414,7 +428,7 @@ export const RECOVERY_ROUTES = [
     method: 'POST',
     path: '/api/v1/recovery/partner/assignments/{id}/acts',
     grpc: `${PARTNER}/RecordLegalAct`,
-    access: { level: 'authenticated', anyRole: PARTNERS },
+    access: { level: 'authenticated', permission: PARTNER_PERMISSION },
     rateLimit: 'authenticated',
     requiresKnownClient: false,
     idempotencyKey: 'required',
@@ -424,10 +438,28 @@ export const RECOVERY_ROUTES = [
     method: 'POST',
     path: '/api/v1/recovery/partner/assignments/{id}/collections',
     grpc: `${PARTNER}/DeclarePartnerCollection`,
-    access: { level: 'authenticated', anyRole: PARTNERS },
+    access: { level: 'authenticated', permission: PARTNER_PERMISSION },
     rateLimit: 'authenticated',
     requiresKnownClient: false,
     idempotencyKey: 'required',
+  },
+  {
+    operationId: 'recoveryListMyAssignmentCollections',
+    method: 'GET',
+    path: '/api/v1/recovery/partner/assignments/{id}/collections',
+    grpc: `${PARTNER}/ListMyAssignmentCollections`,
+    access: { level: 'authenticated', permission: PARTNER_PERMISSION },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+  },
+  {
+    operationId: 'recoveryGetAssignmentDocumentUrl',
+    method: 'GET',
+    path: '/api/v1/recovery/partner/assignments/{id}/documents/{document}/download-url',
+    grpc: `${PARTNER}/GetAssignmentDocumentUrl`,
+    access: { level: 'authenticated', permission: PARTNER_PERMISSION },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
   },
   {
     operationId: 'recoveryAdminOverview',
@@ -470,6 +502,15 @@ export const RECOVERY_ROUTES = [
     method: 'GET',
     path: '/api/v1/admin/recovery/cases/{id}/journal',
     grpc: `${ADMIN}/ListCaseJournal`,
+    access: { level: 'authenticated', anyRole: CASE_READERS, recentMfaSeconds: BACKOFFICE_MFA_SECONDS },
+    rateLimit: 'authenticated',
+    requiresKnownClient: false,
+  },
+  {
+    operationId: 'recoveryAdminGetCaseDocumentUrl',
+    method: 'GET',
+    path: '/api/v1/admin/recovery/cases/{id}/documents/{document}/download-url',
+    grpc: `${ADMIN}/GetCaseDocumentUrl`,
     access: { level: 'authenticated', anyRole: CASE_READERS, recentMfaSeconds: BACKOFFICE_MFA_SECONDS },
     rateLimit: 'authenticated',
     requiresKnownClient: false,

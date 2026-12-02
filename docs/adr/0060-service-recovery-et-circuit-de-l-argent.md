@@ -110,6 +110,25 @@ qu'il est disponible (décision 13).
     back-office, dont la création et la modification d'une règle tarifaire et les jours fériés ; de
     moins de 10 minutes pour les actions sensibles (paiement hors ligne, publication, validation et
     archivage d'une règle tarifaire, assignation d'un partenaire, réglages).
+
+    **Partenaires, 2026-12-01** : identity n'écrit les rôles de terrain (sans accès au back-office) que
+    dans les permissions du jeton d'une session des sites (`perms`, ADR-057), jamais dans ses rôles ;
+    un contrôle par les rôles `recovery_bailiff` et `recovery_lawyer` refusait donc tout partenaire.
+    Les routes `/api/v1/recovery/partner/*` exigent désormais la permission
+    `recovery.assignment.perform` (seule condition d'accès de la route ; rôles par défaut qui la
+    portent : `recovery_bailiff`, `recovery_lawyer`). `recovery` la déclare dans son catalogue à
+    chaque démarrage (`RegisterCatalog`) : les deux rôles partenaires, créés sans permission, la
+    reçoivent tant que personne ne les a modifiés au back-office. Le service revérifie la permission
+    (partout ou dans une commune) et accepte encore un jeton qui porterait le rôle. Le partenaire lit
+    les pièces qui lui sont montrées par une adresse de courte durée (pièce cachée ou inconnue : 404,
+    sans distinction ; tracé à l'audit), relit les sommes qu'il a déclarées pour une mission, avec leur
+    date limite de virement à KSP (5 jours ouvrés, `transferBy`), et voit dans la liste de ses
+    missions le débiteur principal et le reste dû. Le créancier (ses dossiers, membre lecteur
+    compris) et les lecteurs des dossiers au back-office (un chargé seul : les siens) lisent de même
+    toutes les pièces du dossier. Les liens des messages des partenaires mènent à l'espace pro
+    (`PRO_BASE_URL` de `notification`, `/partenaire/dossiers/<assignmentId>`). Les listes paginées
+    rendent et acceptent pour curseur l'identifiant (UUID) du dernier élément lu.
+
 14. **Données personnelles** : coordonnées des débiteurs chiffrées en base (AES-GCM ; le chiffreur
     d'identity rejoint `@ksp/platform` au lot suivant, c'est du code technique), avec une **empreinte
     HMAC du téléphone** pour repérer les dossiers semblables sans déchiffrer (R-SD-06). Un numéro du

@@ -99,6 +99,7 @@ function setup(
     new SequentialIds(),
     {
       portalBaseUrl: 'https://ksp.bj',
+      proBaseUrl: 'https://pro.ksp.bj',
       timeZone: 'Africa/Porto-Novo',
       cleaningTeamUserIds: [],
       accountsTeamUserIds: [],

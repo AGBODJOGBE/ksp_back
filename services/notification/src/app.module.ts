@@ -183,6 +183,7 @@ export class AppModule {
               new UuidV7Generator(),
               {
                 portalBaseUrl: config.PORTAL_BASE_URL.replace(/\/+$/, ''),
+                proBaseUrl: config.PRO_BASE_URL.replace(/\/+$/, ''),
                 timeZone: config.NOTIFICATION_TIME_ZONE,
                 cleaningTeamUserIds: config.NOTIFICATION_CLEANING_TEAM_USER_IDS,
                 accountsTeamUserIds: config.NOTIFICATION_ACCOUNTS_TEAM_USER_IDS,

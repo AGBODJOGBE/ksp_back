@@ -96,6 +96,12 @@ export const configSchema = baseServiceConfigSchema
      * missions). En production : HTTPS et nom public obligatoires (garde-fou ci-dessous).
      */
     PORTAL_BASE_URL: z.url().default('https://ksp.bj'),
+    /**
+     * Adresse publique de l'espace pro (ksp_pro, F-021), pour les liens des messages des huissiers et
+     * avocats partenaires du recouvrement : http://localhost:3050 en local, https://pro.ksp.bj en
+     * production (HTTPS et nom public obligatoires : garde-fou ci-dessous).
+     */
+    PRO_BASE_URL: z.url().default('http://localhost:3050'),
     /** Fuseau des dates écrites dans les messages. */
     NOTIFICATION_TIME_ZONE: z.string().min(1).default('Africa/Porto-Novo'),
     /**
@@ -224,6 +230,11 @@ export const configSchema = baseServiceConfigSchema
     message:
       'PORTAL_BASE_URL doit être une adresse HTTPS publique en production : elle figure dans les liens des messages envoyés aux clients.',
     path: ['PORTAL_BASE_URL'],
+  })
+  .refine((cfg) => cfg.NODE_ENV !== 'production' || isPublicHttpsUrl(cfg.PRO_BASE_URL), {
+    message:
+      'PRO_BASE_URL doit être une adresse HTTPS publique en production (https://pro.ksp.bj) : elle figure dans les liens des messages envoyés aux partenaires.',
+    path: ['PRO_BASE_URL'],
   })
   .refine(
     (cfg) =>

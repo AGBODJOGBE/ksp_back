@@ -66,7 +66,10 @@ des **permissions portées par le jeton**, sans appel à `identity` (partie 16.3
 - `RegisterCatalog` ne porte plus que les permissions ; les rôles qu'il déclarait deviennent les rôles
   livrés par défaut.
 - `gateway` : permission par route du Nettoyage v2 dans le manifeste ; les autres modules gardent le
-  contrôle par rôle tant qu'ils ne sont pas migrés.
+  contrôle par rôle tant qu'ils ne sont pas migrés. Exception (2026-12-01) : les routes des
+  partenaires du Recouvrement passent à la permission de terrain `recovery.assignment.perform`,
+  déclarée par le catalogue de `recovery` pour `recovery_bailiff` et `recovery_lawyer` : un rôle de
+  terrain n'est jamais écrit dans les rôles du jeton (ADR-060, décision 13).
 - Taille du jeton : quelques dizaines de permissions ; à surveiller quand d'autres modules migreront.
 - ADR-043 (décisions 3 et 7) et ADR-023 (décision 1, pour les agents de terrain) sont remplacés en
   partie.

@@ -189,6 +189,12 @@ describe('gateway → recovery', () => {
       });
     const partner = (role: string) =>
       keys.accessToken({ claims: { roles: [{ role, scopeType: 'global' }] } });
+    /**
+     * Huissier ou avocat tel qu'identity émet son jeton (ADR-057) : rôle client seul, permission de
+     * terrain dans perms (ou dans une commune, zone_perms).
+     */
+    const fieldPartner = (claims: Record<string, unknown> = { perms: ['recovery.assignment.perform'] }) =>
+      keys.accessToken({ claims: { roles: [{ role: 'customer', scopeType: 'personal' }], ...claims } });
     const backoffice = (req: request.Test, bearer: string) =>
       req
         .set('Origin', ORIGINS.backoffice)
@@ -225,16 +231,102 @@ describe('gateway → recovery', () => {
       expect(recovery.stub.calls).toHaveLength(0);
     });
 
-    it('partenaire : ses routes seulement, rôle transmis à recovery', async () => {
-      const lawyer = await partner('recovery_lawyer');
-      const res = await web(request(app.getHttpServer()).get('/api/v1/recovery/partner/assignments')).set(
-        'Authorization',
-        `Bearer ${lawyer}`,
-      );
+    it('partenaire : permission recovery.assignment.perform exigée, transmise à recovery', async () => {
+      const get = (path: string, bearer: string) =>
+        web(request(app.getHttpServer()).get(path)).set('Authorization', `Bearer ${bearer}`);
+      const ASSIGNMENT = `/api/v1/recovery/partner/assignments/${RECOVERY_ID}`;
+      const DOCUMENT = '0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d7002';
+      const lawyer = await fieldPartner();
+      const res = await get('/api/v1/recovery/partner/assignments', lawyer);
       expect(res.status).toBe(200);
-      expect(recovery.stub.last('listMyAssignments')?.context?.user?.roles).toEqual([
-        expect.objectContaining({ role: 'recovery_lawyer' }),
+      expect(res.body.assignments[0]).toMatchObject({
+        debtorName: expect.any(String),
+        amountDue: { currency: 'XOF' },
+      });
+      expect(recovery.stub.last('listMyAssignments')?.context?.user?.permissions).toEqual([
+        'recovery.assignment.perform',
       ]);
+      // Permission donnée dans une commune seulement : la route passe aussi, recovery revérifie.
+      const zoned = await fieldPartner({ zone_perms: { cotonou: ['recovery.assignment.perform'] } });
+      expect((await get('/api/v1/recovery/partner/assignments', zoned)).status).toBe(200);
+
+      const collections = await get(`${ASSIGNMENT}/collections?limit=5&cursor=${RECOVERY_ID}`, lawyer);
+      expect(collections.status).toBe(200);
+      expect(recovery.stub.last('listMyAssignmentCollections')?.request).toEqual({
+        assignmentId: RECOVERY_ID,
+        page: { limit: 5, cursor: RECOVERY_ID },
+      });
+      expect(collections.body.payments[0]).toMatchObject({ transferBy: expect.any(String) });
+      const download = await get(`${ASSIGNMENT}/documents/${DOCUMENT}/download-url`, lawyer);
+      expect(download.status).toBe(200);
+      expect(download.body).toEqual({ url: expect.any(String), expiresAt: expect.any(String) });
+      expect(recovery.stub.last('getAssignmentDocumentUrl')?.request).toEqual({
+        assignmentId: RECOVERY_ID,
+        caseDocumentId: DOCUMENT,
+      });
+      expect(recovery.stub.calls).toHaveLength(4);
+
+      // Sans la permission : ni le rôle seul dans le jeton, ni un client, ni une autre permission.
+      const refused = [
+        await partner('recovery_bailiff'),
+        customer,
+        await fieldPartner({ perms: ['cleaning.session.perform'] }),
+      ];
+      for (const bearer of refused) {
+        for (const path of [
+          '/api/v1/recovery/partner/assignments',
+          `${ASSIGNMENT}/collections`,
+          `${ASSIGNMENT}/documents/${DOCUMENT}/download-url`,
+        ]) {
+          const denied = await get(path, bearer);
+          expect(denied.status).toBe(403);
+          expect(denied.body.error.code).toBe('GATEWAY_FORBIDDEN');
+        }
+      }
+      // Curseur ou pièce mal formés : 400 sans appel.
+      for (const path of [
+        `${ASSIGNMENT}/collections?cursor=12`,
+        `${ASSIGNMENT}/documents/pas-un-uuid/download-url`,
+      ]) {
+        const invalid = await get(path, lawyer);
+        expect(invalid.status).toBe(400);
+        expect(invalid.body.error.code).toBe('GATEWAY_VALIDATION_FAILED');
+      }
+      expect(recovery.stub.calls).toHaveLength(4);
+    });
+
+    it('pièces lisibles par le créancier et au back-office : chemin rangé dans la demande', async () => {
+      const DOCUMENT = '0192f1c4-7a2b-7c3d-8e4f-5a6b7c8d7002';
+      const http = () => request(app.getHttpServer());
+      const mine = await authed(
+        http().get(`/api/v1/recovery/cases/${RECOVERY_ID}/documents/${DOCUMENT}/download-url`),
+      );
+      expect(mine.status).toBe(200);
+      expect(mine.body).toEqual({ url: expect.any(String), expiresAt: expect.any(String) });
+      expect(recovery.stub.last('getMyCaseDocumentUrl')?.request).toEqual({
+        caseId: RECOVERY_ID,
+        caseDocumentId: DOCUMENT,
+      });
+      const url = `${CASE}/documents/${DOCUMENT}/download-url`;
+      for (const roles of [['recovery_agent'], ['finance_officer'], ['legal_officer']]) {
+        const res = await backoffice(http().get(url), await staff(roles));
+        expect(res.status).toBe(200);
+      }
+      expect(recovery.stub.last('getCaseDocumentUrl')?.request).toEqual({
+        caseId: RECOVERY_ID,
+        caseDocumentId: DOCUMENT,
+      });
+      // Hors des lecteurs du dossier, ou double authentification trop ancienne : refusé sans appel.
+      const forbidden = await backoffice(http().get(url), await staff(['cleaning_admin']));
+      expect(forbidden.status).toBe(403);
+      const stale = await backoffice(http().get(url), await staff(['recovery_agent'], 13 * 3600));
+      expect(stale.status).toBe(403);
+      expect(stale.body.error.code).toBe('GATEWAY_MFA_REQUIRED');
+      const invalid = await authed(
+        http().get(`/api/v1/recovery/cases/${RECOVERY_ID}/documents/12/download-url`),
+      );
+      expect(invalid.status).toBe(400);
+      expect(recovery.stub.calls).toHaveLength(4);
     });
 
     it('action sensible : double authentification de moins de 10 minutes', async () => {

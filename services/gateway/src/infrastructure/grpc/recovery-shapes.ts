@@ -36,6 +36,7 @@ export const RECOVERY_SHAPES = {
     nextDeadline: '#RecoveryDeadline?',
     lastActionAt: 'str?',
     createdAt: 'str',
+    mandateStatus: 'str',
   },
   RecoveryParty: { type: 'str', id: 'str', displayName: 'str' },
   RecoveryActor: { type: 'str', userId: 'str?', displayName: 'str?' },
@@ -135,6 +136,8 @@ export const RECOVERY_SHAPES = {
     withdrawalReason: 'str?',
     acts: '[]#RecoveryLegalAct',
     lastUpdateAt: 'str?',
+    debtorName: 'str?',
+    amountDue: 'money?',
   },
   RecoveryPartnerRef: { id: 'str', kind: 'str', name: 'str', office: 'str?' },
   RecoveryLegalAct: {
@@ -351,6 +354,9 @@ export const RECOVERY_SHAPES = {
     feeQuote: '#RecoveryFeeQuote?',
     dispute: '#RecoveryDispute?',
     answeredAt: 'str?',
+    proposedStage: 'str?',
+    skipReason: 'str?',
+    skipNote: 'str?',
   },
   RecoverySettlement: {
     id: 'str',
@@ -471,6 +477,7 @@ export const RECOVERY_SHAPES = {
     collectionId: 'str?',
     createdAt: 'str',
     partnerAssignmentId: 'str?',
+    transferBy: 'str?',
   },
   RecoveryOverview: {
     casesByStage: '[]#RecoveryStageCount',

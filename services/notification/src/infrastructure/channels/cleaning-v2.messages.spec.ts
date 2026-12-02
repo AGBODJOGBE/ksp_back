@@ -18,6 +18,7 @@ import { WHATSAPP_EVENT_TEMPLATES } from './whatsapp-templates';
 
 const CONTEXT: RuleContext = {
   portalBaseUrl: 'https://ksp.bj',
+  proBaseUrl: 'https://pro.ksp.bj',
   timeZone: 'Africa/Porto-Novo',
   cleaningTeamUserIds: [],
   accountsTeamUserIds: [],

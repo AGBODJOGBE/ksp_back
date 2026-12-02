@@ -15,8 +15,9 @@ import "ksp/common/v1/money.proto";
 //   du lien personnel ouvre l'accès ; après le code reçu au téléphone, une session débiteur courte
 //   (métadonnée gRPC "x-debtor-session", transmise par la gateway, jamais journalisée) porte les
 //   autres appels. Il ne voit que son dossier (R-DB-01).
-// - RecoveryPartnerService : huissier ou avocat partenaire connecté, réservé à la gateway ; il ne
-//   voit que les dossiers qui lui sont assignés (R-AR-02).
+// - RecoveryPartnerService : huissier ou avocat partenaire connecté (permission
+//   recovery.assignment.perform portée par son jeton, ADR-057), réservé à la gateway ; il ne voit
+//   que les dossiers qui lui sont assignés (R-AR-02).
 // - RecoveryAdminService : back-office (rôles du recouvrement, de la finance ; double
 //   authentification), réservé à la gateway : recevabilité, traitement, courriers, partenaires,
 //   paiements hors ligne, clôture, tarification, réglages.
@@ -86,8 +87,8 @@ import "ksp/common/v1/money.proto";
 //                                                                injoignable : réessayer avec la même clé
 //   RECOVERY_CALLER_FORBIDDEN                PERMISSION_DENIED   méthode réservée à la gateway (ou à identity pour les obligations)
 //   AUTH_REQUIRED                            UNAUTHENTICATED
-//   AUTH_FORBIDDEN                           PERMISSION_DENIED   rôle manquant, membre lecteur (org_viewer), partenaire
-//                                                                hors de son assignation
+//   AUTH_FORBIDDEN                           PERMISSION_DENIED   rôle ou permission manquants, membre lecteur (org_viewer),
+//                                                                partenaire hors de son assignation
 //   AUTH_MFA_REQUIRED                        PERMISSION_DENIED   double authentification absente ou trop ancienne
 
 // ---------------------------------------------------------------------------------------------
@@ -117,6 +118,10 @@ service RecoveryCreditorService {
   rpc GetMyCase(GetMyCaseRequest) returns (GetMyCaseResponse);
   // Journal du dossier sans les notes internes (R-PR-08).
   rpc ListMyCaseJournal(ListMyCaseJournalRequest) returns (ListMyCaseJournalResponse);
+  // Adresse de lecture de courte durée d'une pièce de son dossier (justificatif, mandat, pièce du
+  // débiteur, réponse à une contestation, document produit) : pièce inconnue ou dossier d'un autre
+  // créancier, RECOVERY_CASE_NOT_FOUND. Chaque téléchargement est tracé à l'audit.
+  rpc GetMyCaseDocumentUrl(GetMyCaseDocumentUrlRequest) returns (GetMyCaseDocumentUrlResponse);
   // Import tableur (UC-RC-02) : contrôle ligne par ligne, puis confirmation.
   rpc CreateCaseImport(CreateCaseImportRequest) returns (CreateCaseImportResponse);
   rpc GetCaseImport(GetCaseImportRequest) returns (GetCaseImportResponse);
@@ -183,6 +188,13 @@ service RecoveryPartnerService {
   rpc RecordLegalAct(RecordLegalActRequest) returns (RecordLegalActResponse);
   // Somme encaissée par le partenaire (R-HU-05) : à virer à KSP, rapprochée par la finance.
   rpc DeclarePartnerCollection(DeclarePartnerCollectionRequest) returns (DeclarePartnerCollectionResponse);
+  // Sommes qu'il a déclarées pour une assignation en cours, des plus anciennes aux plus récentes,
+  // avec leur date limite de virement à KSP et leur état (en attente, validée, refusée).
+  rpc ListMyAssignmentCollections(ListMyAssignmentCollectionsRequest) returns (ListMyAssignmentCollectionsResponse);
+  // Adresse de lecture de courte durée d'une pièce montrée au partenaire (R-AR-02) : pièce cachée,
+  // inconnue, ou assignation qui n'est plus la sienne, en cours : RECOVERY_ASSIGNMENT_NOT_FOUND
+  // (aucun indice). Chaque téléchargement est tracé à l'audit.
+  rpc GetAssignmentDocumentUrl(GetAssignmentDocumentUrlRequest) returns (GetAssignmentDocumentUrlResponse);
 }
 
 // Back-office (UC-RC-14 à 30, partie 14.6).
@@ -194,6 +206,9 @@ service RecoveryAdminService {
   rpc GetCase(GetCaseRequest) returns (GetCaseResponse);
   // Journal complet, notes internes comprises.
   rpc ListCaseJournal(ListCaseJournalRequest) returns (ListCaseJournalResponse);
+  // Adresse de lecture de courte durée d'une pièce du dossier, pour qui lit le dossier (un chargé :
+  // ses dossiers seulement). Pièce inconnue : RECOVERY_CASE_NOT_FOUND. Tracé à l'audit.
+  rpc GetCaseDocumentUrl(GetCaseDocumentUrlRequest) returns (GetCaseDocumentUrlResponse);
   // Recevabilité (UC-RC-14) : recevable (avec affectation), complément demandé, irrecevable.
   rpc AssessCase(AssessCaseRequest) returns (AssessCaseResponse);
   rpc AssignCase(AssignCaseRequest) returns (AssignCaseResponse);
@@ -278,6 +293,8 @@ service RecoveryAdminService {
 message Page {
   // 20 par défaut, 100 au plus.
   int32 limit = 1;
+  // next_cursor de la page précédente : identifiant (UUID) de son dernier élément, d'où l'ordre de
+  // la liste reprend. Vide : première page ; autre chose qu'un UUID : RECOVERY_VALIDATION_FAILED.
   string cursor = 2;
 }
 
@@ -569,6 +586,10 @@ message PartnerAssignment {
   string withdrawal_reason = 8;
   repeated LegalAct acts = 9;
   string last_update_at = 10;
+  // Liste des assignations du partenaire (ListMyAssignments) seulement : nom affiché du débiteur
+  // principal et reste dû du dossier ; vides ailleurs.
+  string debtor_name = 11;
+  ksp.common.v1.Money amount_due = 12;
 }
 
 message Provision {
@@ -714,6 +735,9 @@ message CaseSummary {
   Deadline next_deadline = 12;
   string last_action_at = 13;
   string created_at = 14;
+  // État du mandat, pour savoir ce qu'il reste à faire : "to_prepare" (pas encore produit),
+  // "pending_signature" (produit, à signer), "signed".
+  string mandate_status = 15;
 }
 
 message JournalEntry {
@@ -758,6 +782,11 @@ message Decision {
   FeeQuote fee_quote = 10;
   Dispute dispute = 11;
   string answered_at = 12;
+  // Saut d'étape ("stage_skip", R-PR-03) : étape proposée (valeurs de RecoveryCase.stage), motif
+  // ("prescription_near" ou "asset_flight_risk") et explication du juriste ; vides sinon.
+  string proposed_stage = 13;
+  string skip_reason = 14;
+  string skip_note = 15;
 }
 
 message Settlement {
@@ -919,6 +948,17 @@ message GetMyCaseResponse {
 message ListMyCaseJournalRequest {
   string case_id = 1;
   Page page = 2;
+}
+
+message GetMyCaseDocumentUrlRequest {
+  string case_id = 1;
+  // Pièce du dossier : son identifiant (CaseDocument.id), ou celui de son fichier ou document.
+  string case_document_id = 2;
+}
+
+message GetMyCaseDocumentUrlResponse {
+  string url = 1;
+  string expires_at = 2;
 }
 
 message ListMyCaseJournalResponse {
@@ -1389,6 +1429,28 @@ message DeclarePartnerCollectionResponse {
   OfflinePayment payment = 1;
 }
 
+message ListMyAssignmentCollectionsRequest {
+  string assignment_id = 1;
+  Page page = 2;
+}
+
+message ListMyAssignmentCollectionsResponse {
+  repeated OfflinePayment payments = 1;
+  string next_cursor = 2;
+}
+
+message GetAssignmentDocumentUrlRequest {
+  string assignment_id = 1;
+  // Pièce montrée au partenaire : son identifiant (CaseDocument.id), ou celui de son fichier ou
+  // document.
+  string case_document_id = 2;
+}
+
+message GetAssignmentDocumentUrlResponse {
+  string url = 1;
+  string expires_at = 2;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Back-office
 // ---------------------------------------------------------------------------------------------
@@ -1488,6 +1550,17 @@ message ListCaseJournalRequest {
   string case_id = 1;
   bool include_internal = 2;
   Page page = 3;
+}
+
+message GetCaseDocumentUrlRequest {
+  string case_id = 1;
+  // Pièce du dossier : son identifiant (CaseDocument.id), ou celui de son fichier ou document.
+  string case_document_id = 2;
+}
+
+message GetCaseDocumentUrlResponse {
+  string url = 1;
+  string expires_at = 2;
 }
 
 message ListCaseJournalResponse {
@@ -1744,6 +1817,9 @@ message OfflinePayment {
   string collection_id = 13;
   string created_at = 14;
   string partner_assignment_id = 15;
+  // Somme déclarée par un partenaire ("partner") : date limite "AAAA-MM-JJ" de son virement à KSP
+  // (5 jours ouvrés après la déclaration, R-HU-05) ; vide pour les autres sources.
+  string transfer_by = 16;
 }
 
 message RecordOfflinePaymentRequest {

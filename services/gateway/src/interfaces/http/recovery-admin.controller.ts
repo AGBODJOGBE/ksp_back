@@ -49,6 +49,13 @@ export class RecoveryAdminHttpController {
     });
   }
 
+  @Route('recoveryAdminGetCaseDocumentUrl')
+  getCaseDocumentUrl(@Param('id') id: unknown, @Param('document') document: unknown) {
+    return this.recovery.call('recoveryAdminGetCaseDocumentUrl', {
+      params: { id: idFrom(id), document: idFrom(document) },
+    });
+  }
+
   @Route('recoveryAdminAssessCase')
   assessCase(@Param('id') id: unknown, @Body() body: unknown, @Headers('idempotency-key') key: unknown) {
     return this.recovery.call('recoveryAdminAssessCase', {
