@@ -15,9 +15,12 @@ type Money = { amount: number; currency: string };
 
 export const money = (amount: number): Money => ({ amount, currency: 'XOF' });
 
-/** Montant facultatif d'une requête : absent = null ; devise XOF et entier exigés. */
-export function amountOf(field: string, value: Money | undefined): number | null {
-  if (value === undefined) return null;
+/**
+ * Montant facultatif d'une requête : absent = null ; devise XOF et entier exigés. Les protos sont
+ * chargés avec `defaults: true` : un message absent arrive à null, pas à undefined.
+ */
+export function amountOf(field: string, value: Money | null | undefined): number | null {
+  if (value === undefined || value === null) return null;
   if (value.currency && value.currency !== 'XOF')
     throw RecoveryErrors.invalid(field, 'Montant en XOF attendu.');
   return Number(value.amount);
@@ -82,12 +85,15 @@ export function pricingInputOf(input: recoveryV1.PricingRuleInput | undefined): 
     mode: input.mode,
     fixedAmount: amountOf('fixedAmount', input.fixedAmount),
     rateBps: input.mode === 'percentage' ? input.rateBps : null,
-    tiers: input.tiers.map((tier, index) => ({
-      upTo: amountOf(`tiers[${index}].upTo`, tier.upTo),
-      // Une tranche porte un taux ou un montant : le montant, s'il est donné, l'emporte.
-      rateBps: tier.fixedAmount === undefined ? tier.rateBps : null,
-      fixedAmount: amountOf(`tiers[${index}].fixedAmount`, tier.fixedAmount),
-    })),
+    tiers: input.tiers.map((tier, index) => {
+      const fixedAmount = amountOf(`tiers[${index}].fixedAmount`, tier.fixedAmount);
+      return {
+        upTo: amountOf(`tiers[${index}].upTo`, tier.upTo),
+        // Une tranche porte un taux ou un montant : le montant, s'il est donné, l'emporte.
+        rateBps: fixedAmount === null ? tier.rateBps : null,
+        fixedAmount,
+      };
+    }),
     stageRates: input.stageRates.map((rate) => ({ stageGroup: rate.stageGroup, rateBps: rate.rateBps })),
     minimum: amountOf('minimum', input.minimum),
     maximum: amountOf('maximum', input.maximum),
