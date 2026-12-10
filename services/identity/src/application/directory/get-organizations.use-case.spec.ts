@@ -79,7 +79,7 @@ describe('GetOrganizationsUseCase', () => {
 
   it('refuse un service non autorisé, sans lire la base', async () => {
     const { organizations, lookups } = useCase();
-    for (const caller of ['gateway', 'recovery', 'constructor']) {
+    for (const caller of ['gateway', 'geo', 'constructor']) {
       await expect(organizations.many(caller, [ORG_1])).rejects.toMatchObject({
         code: 'IDENTITY_CALLER_FORBIDDEN',
       });
@@ -87,12 +87,16 @@ describe('GetOrganizationsUseCase', () => {
     expect(lookups).toEqual([]);
   });
 
-  it('rend la raison sociale à cleaning, sans l’e-mail de facturation (ADR-029)', async () => {
-    const { organizations } = useCase();
-    await expect(organizations.many('cleaning', [ORG_1])).resolves.toMatchObject([
-      { id: ORG_1, legalName: expect.any(String), billingEmail: null },
-    ]);
-  });
+  // Raison sociale affichée au back-office (ADR-029) et créancier imprimé sur le mandat (ADR-060).
+  it.each(['cleaning', 'payment', 'recovery'])(
+    'rend la raison sociale à %s, sans l’e-mail de facturation',
+    async (caller) => {
+      const { organizations } = useCase();
+      await expect(organizations.many(caller, [ORG_1])).resolves.toMatchObject([
+        { id: ORG_1, legalName: expect.any(String), billingEmail: null },
+      ]);
+    },
+  );
 
   it('accepte un appel sans jeton de service vérifié (développement)', async () => {
     const { organizations } = useCase();

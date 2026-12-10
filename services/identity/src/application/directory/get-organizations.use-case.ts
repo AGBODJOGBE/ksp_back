@@ -28,6 +28,9 @@ export const ORGANIZATION_DIRECTORY_CALLERS: Readonly<Record<string, { billingEm
   notification: { billingEmail: true },
   // Raison sociale affichée dans les paiements en ligne du back-office (ADR-029).
   payment: { billingEmail: false },
+  // Raison sociale, IFU ou RCCM et adresse du créancier imprimés sur le mandat de recouvrement
+  // (ADR-060), sans l'e-mail de facturation.
+  recovery: { billingEmail: false },
 };
 
 /** Nombre maximum d'identifiants par appel à GetOrganizationsByIds. */
