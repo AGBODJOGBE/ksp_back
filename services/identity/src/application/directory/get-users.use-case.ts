@@ -22,6 +22,9 @@ export const DIRECTORY_CALLERS: Readonly<Record<string, { contact: boolean }>> =
   // Signataire titulaire d'un compte (ADR-044) : nom imprimé sur le certificat, téléphone et e-mail
   // vérifié pour lui envoyer le code de signature.
   document: { contact: true },
+  // Mandant imprimé sur le mandat de recouvrement, noms du créancier, du chargé et du partenaire
+  // (ADR-060) : le nom seulement.
+  recovery: { contact: false },
 };
 
 /** Nombre maximum d'identifiants par appel à GetUsersByIds. */

@@ -19,7 +19,9 @@ service IdentityService {
   // GetUsersByIds omet les identifiants introuvables (100 au plus par appel).
   // GetUsersByIds — appelant autorisé aussi : cleaning (noms affichés au back-office, ADR-029),
   // qui ne reçoit ni le téléphone ni l'e-mail ; document (signataire titulaire d'un compte,
-  // ADR-044), qui reçoit le téléphone et l'e-mail vérifié pour envoyer le code de signature.
+  // ADR-044), qui reçoit le téléphone et l'e-mail vérifié pour envoyer le code de signature ;
+  // payment (nom du payeur, ADR-029) et recovery (mandant imprimé sur le mandat, ADR-060), qui ne
+  // reçoivent ni le téléphone ni l'e-mail.
   // Erreurs :
   //   IDENTITY_CALLER_FORBIDDEN    PERMISSION_DENIED  service appelant non autorisé
   //   IDENTITY_USER_ID_INVALID     INVALID_ARGUMENT   identifiant mal formé (UUID attendu)
@@ -29,8 +31,8 @@ service IdentityService {
   rpc GetUsersByIds(GetUsersByIdsRequest) returns (GetUsersByIdsResponse);
   // Fiches d'organisations (comptes entreprise, ADR-027) lues par un autre service, sans les
   // membres ni les décisions du back-office. Appelants autorisés : billing (en-tête des factures,
-  // copié à l'émission), cleaning (raison sociale affichée au back-office, ADR-029) et
-  // notification, seul à recevoir l'e-mail de facturation et les administrateurs actuels
+  // copié à l'émission), cleaning et payment (raison sociale affichée au back-office, ADR-029),
+  // recovery (créancier imprimé sur le mandat, ADR-060) et notification, seul à recevoir l'e-mail de facturation et les administrateurs actuels
   // (factures envoyées à l'entreprise, ADR-050).
   // L'e-mail transmis est toujours vérifié par code ; vide sinon.
   // Tous les états sont rendus (status) ; les identifiants introuvables sont omis (100 au plus).
