@@ -109,13 +109,83 @@ tags:
   - name: Documents
     description: Documents PDF produits par les services (mandat, mise en demeure, protocole d'accord) et signature électronique par code, avec ou sans compte (ADR-044)
   - name: Recouvrement
-    description: 'Dossiers du créancier : soumission, import, mandat, frais, suivi, décisions, reversements (UC-RC-01 à 09, ADR-060)'
+    description: |-
+      Dossiers du créancier : soumission, import, mandat, frais, suivi, décisions, reversements (UC-RC-01 à 09, ADR-060).
+
+      Codes d’erreur (`error.code` de la réponse) :
+
+      | Statut | Code | Signification |
+      | --- | --- | --- |
+      | 400 | `RECOVERY_VALIDATION_FAILED` | saisie invalide (`details.field`, `details.reason`) |
+      | 400 | `RECOVERY_AMOUNT_BELOW_MINIMUM` | montant dû sous le minimum d’un dossier (`details.minimum`) |
+      | 400 | `RECOVERY_IMPORT_FILE_INVALID` | fichier d’import illisible ou hors modèle (`details.reason`) |
+      | 404 | `RECOVERY_CASE_NOT_FOUND` | dossier inconnu ou d’un autre créancier ; de même `RECOVERY_IMPORT_NOT_FOUND`, `RECOVERY_FILING_NOT_FOUND`, `RECOVERY_DECISION_NOT_FOUND` |
+      | 409 | `RECOVERY_IDEMPOTENCY_KEY_REUSED` | même clé d’idempotence déjà utilisée pour une autre saisie |
+      | 422 | `RECOVERY_INVALID_TRANSITION` | action impossible dans l’état du dossier (`details.status`, `details.stage`) |
+      | 422 | `RECOVERY_CASE_SUSPENDED` | dossier suspendu par une contestation |
+      | 422 | `RECOVERY_MANDATE_NOT_SIGNED` | frais demandés avant la signature du mandat |
+      | 422 | `RECOVERY_INSUFFICIENT_FUNDS` | portefeuille prépayé insuffisant (`details.missing`) : recharger puis rejouer |
+      | 422 | `RECOVERY_DECISION_CLOSED` | décision déjà prise ou expirée (`details.status`) |
+      | 422 | `RECOVERY_PAYMENT_AMOUNT_INVALID` | montant nul ou au-delà du montant dû (`details.due`) |
+      | 422 | `RECOVERY_PRICING_RULE_INVALID` | aucune règle de frais ou de commission publiée pour ce dossier (`details.violations`) |
+      | 503 | `RECOVERY_DEPENDENCY_UNAVAILABLE` | service interne indisponible : réessayer |
   - name: Recouvrement (débiteur)
-    description: 'Espace du débiteur sans compte : lien personnel, code, session, paiement, échéancier, contestation (partie 7, ADR-061)'
+    description: |-
+      Espace du débiteur sans compte : lien personnel, code, session, paiement, échéancier, contestation (partie 7, ADR-061).
+
+      Codes d’erreur (`error.code` de la réponse) :
+
+      | Statut | Code | Signification |
+      | --- | --- | --- |
+      | 400 | `RECOVERY_VALIDATION_FAILED` | saisie invalide (`details.field`) |
+      | 400 | `RECOVERY_DEBTOR_CODE_INVALID` | code faux (`details.attemptsLeft`) |
+      | 401 | `RECOVERY_DEBTOR_SESSION_INVALID` | session absente, expirée ou révoquée : rouvrir le lien et redemander un code |
+      | 404 | `RECOVERY_DEBTOR_LINK_INVALID` | lien inconnu, mal formé ou fermé (aucun indice donné) |
+      | 409 | `RECOVERY_IDEMPOTENCY_KEY_REUSED` | même clé d’idempotence déjà utilisée pour une autre saisie |
+      | 422 | `RECOVERY_DEBTOR_CODE_EXPIRED` | aucun code valable : en demander un nouveau |
+      | 422 | `RECOVERY_PLAN_OUT_OF_SCALE` | échéancier refusé par le créancier ou hors du barème exigé |
+      | 422 | `RECOVERY_PLAN_RENEGOTIATION_EXHAUSTED` | seconde renégociation refusée |
+      | 422 | `RECOVERY_PAYMENT_AMOUNT_INVALID` | montant nul ou au-delà du montant dû (`details.due`) |
+      | 422 | `RECOVERY_INVALID_TRANSITION` | action impossible dans l’état du dossier (dossier clos : lecture seule) |
+      | 422 | `RECOVERY_CASE_SUSPENDED` | dossier suspendu par une contestation |
+      | 429 | `RECOVERY_DEBTOR_CODE_TOO_SOON` | nouveau code trop tôt (`details.retryAfterSeconds`) |
+      | 429 | `RECOVERY_DEBTOR_LOCKED` | 5 codes faux : accès bloqué une heure (`details.retryAfterSeconds`) |
   - name: Recouvrement (partenaire)
-    description: Accès des huissiers et avocats partenaires à leurs dossiers assignés (partie 8)
+    description: |-
+      Accès des huissiers et avocats partenaires à leurs dossiers assignés (partie 8).
+
+      Codes d’erreur (`error.code` de la réponse) :
+
+      | Statut | Code | Signification |
+      | --- | --- | --- |
+      | 400 | `RECOVERY_VALIDATION_FAILED` | saisie invalide (`details.field`) |
+      | 404 | `RECOVERY_ASSIGNMENT_NOT_FOUND` | mission inconnue, d’un autre partenaire, retirée ou terminée |
+      | 404 | `RECOVERY_CASE_NOT_FOUND` | pièce inconnue ou non montrée au partenaire |
+      | 409 | `RECOVERY_IDEMPOTENCY_KEY_REUSED` | même clé d’idempotence déjà utilisée pour une autre saisie |
+      | 422 | `RECOVERY_INVALID_TRANSITION` | action impossible dans l’état du dossier ou de la mission |
   - name: Recouvrement (back-office)
-    description: Recevabilité, traitement, courriers, partenaires, paiements hors ligne, clôture, tarification et réglages (UC-RC-14 à 30, ADR-062)
+    description: |-
+      Recevabilité, traitement, courriers, partenaires, paiements hors ligne, clôture, tarification et réglages (UC-RC-14 à 30, ADR-062).
+
+      Codes d’erreur (`error.code` de la réponse) :
+
+      | Statut | Code | Signification |
+      | --- | --- | --- |
+      | 400 | `RECOVERY_VALIDATION_FAILED` | saisie invalide (`details.field`) |
+      | 400 | `RECOVERY_SETTING_OUT_OF_BOUNDS` | réglage hors bornes (`details.field`, `details.min`, `details.max`) |
+      | 403 | `RECOVERY_APPROVAL_BY_REQUESTER` | validation par l’auteur de la saisie (validation à deux) |
+      | 404 | `RECOVERY_CASE_NOT_FOUND` | dossier inconnu ou hors du périmètre du chargé ; de même `RECOVERY_DECISION_NOT_FOUND`, `RECOVERY_OFFLINE_PAYMENT_NOT_FOUND`, `RECOVERY_PARTNER_NOT_FOUND`, `RECOVERY_PRICING_RULE_NOT_FOUND`, `RECOVERY_ASSIGNMENT_NOT_FOUND` |
+      | 409 | `RECOVERY_IDEMPOTENCY_KEY_REUSED` | même clé d’idempotence déjà utilisée pour une autre saisie |
+      | 422 | `RECOVERY_INVALID_TRANSITION` | action impossible dans l’état du dossier (`details.status`, `details.stage`) |
+      | 422 | `RECOVERY_CASE_SUSPENDED` | dossier suspendu par une contestation |
+      | 422 | `RECOVERY_CONTACT_OUTSIDE_HOURS` | message hors de la plage de contact ou un jour férié (`details.nextAllowedAt`) |
+      | 422 | `RECOVERY_STAGE_SKIP_NOT_ALLOWED` | saut d’étape sans motif admis |
+      | 422 | `RECOVERY_CREDITOR_APPROVAL_REQUIRED` | étape payante sans accord ni provision du créancier |
+      | 422 | `RECOVERY_PARTNER_NOT_ACTIVE` | partenaire non vérifié ou suspendu |
+      | 422 | `RECOVERY_PRICING_RULE_INVALID` | règle incomplète ou incohérente (`details.violations`) |
+      | 422 | `RECOVERY_PRICING_RULE_CONFLICT` | une autre règle publiée couvre la même cible |
+      | 422 | `RECOVERY_PLAN_RENEGOTIATION_EXHAUSTED` | seconde renégociation refusée |
+      | 503 | `RECOVERY_DEPENDENCY_UNAVAILABLE` | service interne indisponible : réessayer |
 
 # Valeurs proposées par le cahier des charges Gateway (partie 4), réglables par configuration.
 x-ksp-rate-limits:
@@ -20180,6 +20250,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -20370,6 +20442,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryCase'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -20584,6 +20658,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryCase'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -20701,6 +20777,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryCaseFiling'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -20790,6 +20868,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryCaseFiling'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -20834,6 +20914,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryJournalPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -20967,6 +21049,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryCaseImport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -21070,6 +21154,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryCaseImport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -21902,6 +21988,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoverySignatureResent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -22039,6 +22127,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryDebtorUploadCompleted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -22125,6 +22215,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryDownloadUrl'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -22226,6 +22318,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryAssignmentFile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -22726,6 +22820,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryAdminCase'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -22780,6 +22876,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryJournalPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -24161,6 +24259,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryOfflinePaymentApproved'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -24438,6 +24538,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryJournalExport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -24607,6 +24709,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryPartner'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -24856,6 +24960,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryPricingRule'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -24956,6 +25062,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryPricingRule'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -25000,6 +25108,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecoveryPricingRule'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

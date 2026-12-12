@@ -90,10 +90,10 @@ describe('RecoveryGrpcAdapter : présentation des réponses', () => {
   });
 
   it('montants : absent → 0 XOF, facultatif absent → null, devise reprise', () => {
-    expect(present('RecoveryPricingTier', {})).toEqual({
-      upTo: null,
-      rateBps: 0,
-      fixedAmount: { amount: 0, currency: 'XOF' },
+    expect(present('RecoveryPricingTier', {})).toEqual({ upTo: null });
+    expect(present('RecoveryFeeQuoteLine', { label: 'Acte' })).toEqual({
+      label: 'Acte',
+      amount: { amount: 0, currency: 'XOF' },
     });
     expect(
       present('RecoveryFeeQuoteLine', { label: 'Acte', amount: { amount: 5000, currency: '' } }),
@@ -114,10 +114,22 @@ describe('RecoveryGrpcAdapter : présentation des réponses', () => {
     expect(error).toMatchObject({ code: 'GATEWAY_UPSTREAM_ERROR', kind: 'INTERNAL' });
   });
 
+  it('tranche tarifaire : le taux ou le montant absent est omis, jamais -1 ni 0 inventé', () => {
+    const xof = (amount: number) => ({ amount, currency: 'XOF' });
+    expect(present('RecoveryPricingTier', { upTo: xof(1_000_000), rateBps: 1_500 })).toEqual({
+      upTo: xof(1_000_000),
+      rateBps: 1_500,
+    });
+    expect(present('RecoveryPricingTier', { rateBps: -1, fixedAmount: xof(25_000) })).toEqual({
+      upTo: null,
+      fixedAmount: xof(25_000),
+    });
+  });
+
   it('formes : chaque type est connu et chaque référence existe', () => {
     const kinds = Object.values(RECOVERY_SHAPES).flatMap((fields) => Object.values(fields) as string[]);
     for (const kind of kinds) {
-      const base = kind.replace(/^\[\]/, '').replace(/\?$/, '');
+      const base = kind.replace(/^\[\]/, '').replace(/[?~]$/, '');
       if (base.startsWith('#')) expect(Object.keys(RECOVERY_SHAPES)).toContain(base.slice(1));
       else expect(['str', 'int', 'bool', 'money', 'map']).toContain(base);
     }
@@ -212,7 +224,7 @@ describe('RecoveryGrpcAdapter : table confrontée à recovery.proto', () => {
         problems.push(`${shape}.${name} absent de ${message}`);
         continue;
       }
-      const kind = raw.replace(/\?$/, '');
+      const kind = raw.replace(/[?~]$/, '');
       if (kind.startsWith('[]') !== field.repeated) problems.push(`${shape}.${name} : liste incohérente`);
       const base = kind.replace(/^\[\]/, '');
       if (base.startsWith('#')) compare(base.slice(1) as RecoveryShapeName, field.type, problems, seen);
